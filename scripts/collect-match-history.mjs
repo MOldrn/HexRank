@@ -14,6 +14,8 @@ const trackedNames = await readOptional(new URL("tracked-players.js", dist), con
   vm.runInNewContext(contents + "\ntrackedPlayerNames"), []);
 const requestedMode = process.argv.find(arg => arg.startsWith("--mode="))?.split("=")[1];
 const requestedPlayer = process.argv.find(arg => arg.startsWith("--player="))?.slice("--player=".length).trim().toLowerCase();
+const selectionPath = process.argv.find(arg => arg.startsWith("--players-file="))?.slice("--players-file=".length);
+const selection = selectionPath ? new Set(JSON.parse(await readFile(selectionPath, "utf8"))) : null;
 const backfill = process.argv.includes("--backfill");
 if (requestedMode && !modes.includes(requestedMode)) throw new Error("Use --mode=classic4p or --mode=classic1v1");
 const maxProfiles = Number(process.argv.find(arg => arg.startsWith("--max-profiles="))?.split("=")[1] ?? Infinity);
@@ -236,7 +238,8 @@ async function collectPending() {
     const extraPlayers = trackedNames.filter(name => !boardedIds.has(name.toLowerCase())).map(name => ({ name }));
     if (extraPlayers.length) boards.unshift({ direct: true, players: extraPlayers });
   }
-  const selected = ({ name }) => !requestedPlayer || name.toLowerCase() === requestedPlayer;
+  const selected = ({ name }) => (!requestedPlayer || name.toLowerCase() === requestedPlayer) &&
+    (!selection || selection.has(name.toLowerCase()));
   if (requestedPlayer && !boards.some(board => board.players.some(selected))) {
     throw new Error("Requested player is outside the selected leaderboard snapshots");
   }
@@ -276,12 +279,13 @@ async function collectPending() {
         const id = name.toLowerCase();
         try {
           const games = await collectPlayer(page, name, () => Boolean(resumeAt), board.direct);
+          if (resumeAt) break;
           const saved = new Map((matchesByPlayer.get(id) ?? previous[id] ?? [])
             .filter(game => game.id && game.standings).map(game => [game.id, game.standings]));
           for (const game of games) {
             if (!game.standings && saved.has(game.id)) game.standings = saved.get(game.id);
           }
-          matchesByPlayer.set(id, games);
+          if (games.length || !previous[id]?.length) matchesByPlayer.set(id, games);
           if (!resumeAt && completeStandings(games)) depth.set(id, historyLimit);
           if (backfill && !resumeAt) {
             if (completeHistory(id, games)) unavailable.delete(id);

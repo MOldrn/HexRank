@@ -144,19 +144,29 @@ function validateRows(mode, rows) {
   return players;
 }
 
+function ratingsFor({ day, boards }) {
+  return {
+    day,
+    ratings: Object.fromEntries(Object.keys(sources).map(mode => [
+      mode, boards[mode].players.map(({ name, rating }) => [name.toLowerCase(), rating])
+    ]))
+  };
+}
+
 async function readRatingHistory(current) {
+  try {
+    const history = JSON.parse(await readFile(new URL(".previous-rating-history.json", outputDirectory), "utf8"));
+    return [...history.filter(entry => entry.day < current.day).slice(-29), ratingsFor(current)];
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
   const earlierFiles = (await readdir(outputDirectory))
     .filter(name => /^leaderboards-\d{4}-\d{2}-\d{2}\.json$/.test(name) && name < `leaderboards-${current.day}.json`)
     .sort().slice(-29);
   const earlier = await Promise.all(earlierFiles.map(async name =>
     JSON.parse(await readFile(new URL(name, outputDirectory), "utf8"))
   ));
-  return [...earlier, current].map(({ day, boards }) => ({
-    day,
-    ratings: Object.fromEntries(Object.keys(sources).map(mode => [
-      mode, boards[mode].players.map(({ name, rating }) => [name.toLowerCase(), rating])
-    ]))
-  }));
+  return [...earlier, current].map(ratingsFor);
 }
 
 async function updateSnapshot(captures) {

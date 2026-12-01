@@ -1,0 +1,33 @@
+name: Refresh ranked data
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hexrank-ranked-collector
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: node scripts/refresh-netlify.mjs
+        env:
+          HEXRANK_COLLECTOR_KEY: ${{ secrets.HEXRANK_COLLECTOR_KEY }}
+          HEXRANK_SITE_URL: https://hexrank.netlify.app
+          HEXRANK_BROWSER_CHANNEL: chromium
