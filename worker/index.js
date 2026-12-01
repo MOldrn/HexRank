@@ -1,4 +1,5 @@
 const snapshotKey = "leaderboard-snapshot.js";
+const recentFinishesKey = "recent-finishes.json";
 const modes = ["classic4p", "classic1v1"];
 const validDay = day => typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day);
 const isRating = value => Number.isSafeInteger(value) && value >= 0;
@@ -15,6 +16,30 @@ function validMatch(game) {
       game.standings.every(entry => entry && typeof entry.name === "string" &&
         Number.isInteger(entry.place) && entry.place >= 1 && entry.place <= game.seats &&
         (entry.points === null || isRating(entry.points)))));
+}
+
+async function writeRecentFinishes(request, bucket) {
+  if (!bucket) return new Response("History storage unavailable", { status: 503 });
+  if (Number(request.headers.get("content-length")) > 500_000) {
+    return new Response("Summary too large", { status: 413 });
+  }
+  const body = await request.text();
+  if (body.length > 500_000) return new Response("Summary too large", { status: 413 });
+  let summary;
+  try {
+    summary = JSON.parse(body);
+  } catch {
+    return new Response("Invalid summary JSON", { status: 400 });
+  }
+  const validPlaces = (places, seats) => Array.isArray(places) && places.length <= 5 &&
+    places.every(place => Number.isInteger(place) && place >= 1 && place <= seats);
+  if (!summary || typeof summary !== "object" || Array.isArray(summary) ||
+      !Object.entries(summary).every(([id, results]) =>
+        validPlayer(id) && results && validPlaces(results.classic4p, 4) && validPlaces(results.classic1v1, 2))) {
+    return new Response("Invalid finish summary", { status: 422 });
+  }
+  await bucket.put(recentFinishesKey, body);
+  return new Response(null, { status: 204 });
 }
 
 async function writePlayerHistories(request, bucket) {
@@ -107,8 +132,17 @@ export default {
         headers: { "content-type": "application/json; charset=utf-8", "cache-control": "private, no-store" }
       }) : new Response("No history saved", { status: 404 });
     }
+    if (pathname === `/${recentFinishesKey}` && request.method === "PUT") {
+      return writeRecentFinishes(request, env.BUCKET);
+    }
     if (!["GET", "HEAD"].includes(request.method)) return new Response(null, { status: 405 });
     const path = pathname === "/" ? "/index.html" : pathname;
+    if (path === `/${recentFinishesKey}`) {
+      const saved = await env.BUCKET?.get(recentFinishesKey);
+      if (saved) return new Response(request.method === "HEAD" ? null : saved.body, {
+        headers: { "content-type": "application/json; charset=utf-8", "cache-control": "private, no-store" }
+      });
+    }
     if (path === `/${snapshotKey}` && env.BUCKET) {
       const saved = await env.BUCKET.get(snapshotKey);
       if (saved) return new Response(request.method === "HEAD" ? null : saved.body, {

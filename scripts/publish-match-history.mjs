@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
+import { recentFinishes } from "./recent-finishes.mjs";
 
 const configuredSite = new URL(process.env.HEXRANK_SITE_URL ?? "");
 if (configuredSite.protocol !== "https:" || configuredSite.username || configuredSite.password) {
@@ -22,10 +23,6 @@ const pending = Object.entries(players).flatMap(([id, games]) => {
   const hash = createHash("sha256").update(JSON.stringify(games)).digest("hex");
   return Object.hasOwn(known, id) && known[id] === hash ? [] : [{ id, games, hash }];
 });
-if (!pending.length) {
-  console.log("No changed match histories to publish.");
-  process.exit(0);
-}
 let token = "";
 process.stdin.setEncoding("utf8");
 for await (const chunk of process.stdin) token += chunk;
@@ -53,5 +50,15 @@ for (let start = 0; start < pending.length; start += 20) {
   }
   await writeFile(temporary, JSON.stringify(known));
   await rename(temporary, journal);
+}
+const summary = await fetch(new URL("/recent-finishes.json", endpoint), {
+  method: "PUT", headers: { ...headers, "content-type": "application/json" },
+  body: JSON.stringify(recentFinishes(players)),
+  redirect: "error", signal: AbortSignal.timeout(30_000)
+});
+if ([404, 405].includes(summary.status)) {
+  console.warn("The deployed site does not support recent finish uploads yet.");
+} else if (!summary.ok) {
+  throw new Error(`Recent finish upload returned HTTP ${summary.status}`);
 }
 console.log(`Published and verified ${pending.length} updated match histories.`);

@@ -117,7 +117,20 @@ function sampleLeague(modeKey) {
 }
 
 function snapshotLeague(board) {
-  const rankings = board.players.map(player => ({ ...playersById.get(player.name.toLowerCase()), ...player }));
+  const countryRanks = new Map();
+  const rankings = board.players.map(player => {
+    const country = player.country;
+    const countryRank = country && country !== "ZZ" ? (countryRanks.get(country) ?? 0) + 1 : null;
+    if (countryRank !== null) countryRanks.set(country, countryRank);
+    // Resolve the win count only when a single integer fits the published one-decimal percentage.
+    const minWins = Math.max(0, Math.ceil(player.games * (player.winRate - 0.05) / 100 - 1e-9));
+    const maxWins = Math.min(player.games, Math.ceil(player.games * (player.winRate + 0.05) / 100 - 1e-9) - 1);
+    const wins = minWins === maxWins ? minWins : null;
+    return {
+      ...playersById.get(player.name.toLowerCase()), ...player, countryRank, wins,
+      losses: wins === null ? null : player.games - wins
+    };
+  });
   return { rankings, byPlayer: new Map(rankings.map(player => [player.id, player])) };
 }
 

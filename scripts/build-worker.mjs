@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 const dist = new URL("../dist/", import.meta.url);
 const mime = {
   html: "text/html; charset=utf-8", css: "text/css; charset=utf-8",
-  js: "text/javascript; charset=utf-8", svg: "image/svg+xml",
+  js: "text/javascript; charset=utf-8", json: "application/json; charset=utf-8", svg: "image/svg+xml",
   png: "image/png", webp: "image/webp", ico: "image/x-icon", woff2: "font/woff2"
 };
 
@@ -17,7 +17,7 @@ async function readAssets(directory, prefix = "") {
     } else {
       const type = mime[entry.name.split(".").at(-1)];
       if (type) {
-        const binary = !/^(text\/|image\/svg)/.test(type);
+        const binary = !/^(text\/|application\/json|image\/svg)/.test(type);
         const content = await readFile(new URL(entry.name, directory), binary ? "base64" : "utf8");
         files.push([path, { type, content, binary }]);
       }

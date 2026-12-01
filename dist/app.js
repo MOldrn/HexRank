@@ -128,6 +128,45 @@ const leaderboardCountries = [...new Set(modeKeys.flatMap(mode =>
   .map(code => [code, regions.of(code)])
   .sort(([, first], [, second]) => first.localeCompare(second));
 
+let recentFinishesRequest;
+
+async function loadRecentFinishes() {
+  try {
+    const response = await fetch("./recent-finishes.json", { signal: AbortSignal.timeout(5000) });
+    if (response.ok) {
+      const recent = await response.json();
+      if (recent && typeof recent === "object" && !Array.isArray(recent)) return recent;
+    }
+  } catch {
+    // Older builds and file previews may only have the bundled match history.
+  }
+  await loadPublicHistory();
+  return Object.fromEntries(Object.entries(colonistMatchHistory.players).map(([id, games]) =>
+    [id, Object.fromEntries(modeKeys.map(mode => [mode, recentResults(games, mode)]))]));
+}
+
+function recentResults(games, mode) {
+  const seats = mode === defaultMode ? 4 : 2;
+  return games.filter(game => game.seats === seats).slice(0, 5).map(game => game.place);
+}
+
+function showLeaderboardFinishes(table, mode) {
+  recentFinishesRequest ??= loadRecentFinishes().catch(() => {
+    recentFinishesRequest = null;
+    return null;
+  });
+  recentFinishesRequest.then(data => {
+    if (!table.isConnected) return;
+    for (const cell of table.querySelectorAll("[data-recent-player]")) {
+      const id = safeDecode(cell.dataset.recentPlayer);
+      const games = loadedPublicHistories.get(id);
+      const saved = data && Object.hasOwn(data, id) ? data[id]?.[mode] : undefined;
+      const places = saved ?? (games ? recentResults(games, mode) : []);
+      if (places?.length) cell.innerHTML = places.map(place => finish({ place }, mode)).join("");
+    }
+  });
+}
+
 function leaderboard(params) {
   const mode = selectedMode(params, "mode", defaultMode);
   const country = leaderboardCountries.find(([code]) => code === params.get("country")?.toUpperCase())?.[0] ?? "";
@@ -164,7 +203,7 @@ function leaderboard(params) {
             <thead><tr>
               <th scope="col">${country ? "Country rank" : "Rank"}</th><th scope="col">Player</th><th scope="col">Division</th>
               <th scope="col" class="numeric">Rating</th><th scope="col" class="numeric">Win rate</th>
-              <th scope="col" class="numeric">Games</th>${liveBoards ? "" : '<th scope="col">Last 5</th>'}
+              <th scope="col" class="numeric">Games</th><th scope="col">Last 5</th>
             </tr></thead>
             <tbody>${rows.map((player, index) => {
               const position = country ? start + index + 1 : player.rank;
@@ -176,7 +215,9 @@ function leaderboard(params) {
                 <td class="numeric rating">${rank(player.rating)}</td>
                 <td class="numeric winrate">${percent(player.winRate)}</td>
                 <td class="numeric muted">${player.games}</td>
-                ${liveBoards ? "" : `<td><div class="finishes">${player.recent.map(result => finish(result, mode)).join("")}</div></td>`}
+                <td><div class="finishes"${liveBoards ? ` data-recent-player="${encodeURIComponent(player.id)}"` : ""}>${liveBoards
+                  ? '<span class="muted" title="Recent results unavailable">—</span>'
+                  : player.recent.map(result => finish(result, mode)).join("")}</div></td>
               </tr>`;
             }).join("")}</tbody>
           </table>
@@ -184,6 +225,8 @@ function leaderboard(params) {
         ${tableFooter(start, rows.length, results.length, page, totalPages, pageLink)}
       </div>` : '<div class="panel empty"><p>No players from this country in the current standings for this mode.</p></div>'}
     </section>`;
+  const table = view.querySelector(".leaderboard");
+  if (liveBoards && table) showLeaderboardFinishes(table, mode);
 }
 
 function searchResults(params) {
@@ -340,24 +383,25 @@ function finishDistribution(stats) {
   </section>`;
 }
 
-function profileSummary(stats, mode, link) {
+function profileSummary(stats, mode, link, emptyMessage = "") {
   return `<section class="panel ranked-summary">
     <div class="panel-head">
       <h2>Ranked</h2>
       ${controls("mode", "Ranked stats mode", modeOptions, mode, link)}
     </div>
-    <div class="rank-identity">
+    ${stats ? `<div class="rank-identity">
       ${rankEmblem(stats)}
-      <div><strong class="division ${stats.division.toLowerCase()}">${stats.division}</strong>
+      <div><strong class="division ${stats.division?.toLowerCase() ?? ""}">${stats.division ?? "—"}</strong>
       <span class="muted">Global rank #${rank(stats.rank)}</span>
-      <span class="muted country-rank"><strong>#${rank(stats.countryRank)}</strong> in ${escapeText(regions.of(stats.country))}</span>
+      ${stats.countryRank === null ? "" : `<span class="muted country-rank"><strong>#${rank(stats.countryRank)}</strong> in ${escapeText(regions.of(stats.country))}</span>`}
     </div>
     </div>
     <dl class="profile-stats">
       <div><dt>Rating</dt><dd>${rank(stats.rating)}</dd></div>
-      <div><dt>W / L</dt><dd>${stats.wins} <span class="muted">/</span> ${stats.losses}</dd></div>
+      <div><dt>W / L</dt><dd>${stats.wins === null ? '<span class="muted" title="Win and loss totals unavailable">—</span>'
+        : `${rank(stats.wins)} <span class="muted">/</span> ${rank(stats.losses)}`}</dd></div>
       <div><dt>Win rate</dt><dd>${percent(stats.winRate)}</dd></div>
-    </dl>
+    </dl>` : `<p class="empty">${emptyMessage}</p>`}
   </section>`;
 }
 
@@ -371,9 +415,6 @@ function matchCard(result) {
       <div class="match-queue">
         <span class="match-result-token" aria-hidden="true">${finish(result, result.mode)}</span>
         <div><strong>Ranked ${modes[result.mode].shortLabel}</strong><span>${result.points} VP</span><span class="sr-only">${outcome}</span></div>
-      </div>
-      <div class="match-score">
-        <strong class="${result.delta > 0 ? "positive" : "negative"}">${signed(result.delta)} <small>rating</small></strong>
       </div>
       <ul class="match-lineup" aria-label="Players in finish order">${match.results.map(({ playerId, place }) => {
         const entrant = playersById.get(playerId);
@@ -490,7 +531,7 @@ async function loadPlayerHistory(id) {
 
 function publicMatchPlacements(game, player) {
   if (game.standings?.length === game.seats) {
-    return game.standings.map(({ name, place, points }) => ({ id: name.toLowerCase(), name, place, points }));
+    return game.standings.map(entry => ({ ...entry, id: entry.name.toLowerCase() }));
   }
   if (!publicPlacements && typeof colonistMatchHistory !== "undefined") {
     publicPlacements = new Map();
@@ -507,7 +548,7 @@ function publicMatchPlacements(game, player) {
   const saved = publicPlacements?.get(game.id);
   const standings = saved?.standings;
   if (standings?.length === game.seats) {
-    return standings.map(({ name, place, points }) => ({ id: name.toLowerCase(), name, place, points }));
+    return standings.map(entry => ({ ...entry, id: entry.name.toLowerCase() }));
   }
   const participants = game.players.map(name => name.toLowerCase());
   const completeDuel = game.seats === 2 && participants.length === 2 &&
@@ -534,12 +575,13 @@ function publicMatchCard(game, player) {
   const lineup = publicMatchPlacements(game, player).sort((a, b) => (a.place ?? Infinity) - (b.place ?? Infinity));
   const placement = place => finishes[place] ?? String(place);
   const ownPoints = lineup.find(entrant => entrant.id === player.id)?.points;
-  const hasPoints = lineup.some(entrant => Number.isInteger(entrant.points));
+  const label = game.seats === 4 ? "4P" : game.seats === 2 ? "1v1" : `${game.seats} Players`;
+  const mode = game.seats === 4 ? defaultMode : game.seats === 2 ? "classic1v1" : undefined;
   return `<li class="match-card ${game.place === 1 ? "match-win" : "match-loss"}">
     <div class="match-card-summary">
       <div class="match-queue">
         <span class="match-result-token">${publicFinish(game)}</span>
-        <div><strong>${game.seats} Players</strong><span>${Number.isInteger(ownPoints) ? `${ownPoints} VP · ` : ""}${game.duration}</span></div>
+        <div><strong>${label}</strong>${Number.isInteger(ownPoints) ? `<span>${ownPoints} VP</span>` : ""}</div>
       </div>
       <ul class="match-lineup" aria-label="Players">${lineup.map(entrant => `<li>${publicLineupPlayer(entrant, player)}
         ${entrant.place ? `<small>${placement(entrant.place)}</small>` : ""}</li>`).join("")}</ul>
@@ -547,23 +589,12 @@ function publicMatchCard(game, player) {
         <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
     </div>
-    <div id="${detailsId}" class="match-expanded" hidden>
-      <dl class="public-match-details">
-        <div><dt>Finish</dt><dd>${game.place} of ${game.seats}</dd></div>
-        <div><dt>Played</dt><dd><time datetime="${game.playedAt.toISOString()}">${snapshotDate.format(game.playedAt)}</time></dd></div>
-        <div><dt>Duration</dt><dd>${game.duration}</dd></div>
-      </dl>
-      <div class="table-scroll">
-        <table class="history">
-          <caption class="sr-only">Match standings</caption>
-          <thead><tr><th scope="col">Place</th><th scope="col">Player</th>${hasPoints ? '<th scope="col" class="numeric">VP</th>' : ""}</tr></thead>
-          <tbody>${lineup.map(entrant => `<tr>
-            <td>${entrant.place ? placement(entrant.place) : '<span title="Finish unavailable">—</span>'}</td>
-            <td>${publicLineupPlayer(entrant, player)}</td>
-            ${hasPoints ? `<td class="numeric">${entrant.points ?? "—"}</td>` : ""}
-          </tr>`).join("")}</tbody>
-        </table>
-      </div>
+    <div id="${detailsId}" class="match-expanded table-scroll" hidden>
+      ${standingsTable(lineup, entrant => {
+        const entry = playersById.get(entrant.id);
+        return entry ? playerLink(entry, mode)
+          : `<span class="player-link">${avatar({ name: entrant.name, color: player.color })}<span class="player-name">${escapeText(entrant.name)}</span></span>`;
+      }, entrant => entrant.place ? publicFinish({ ...entrant, seats: game.seats }) : missingResult("Finish"))}
     </div>
   </li>`;
 }
@@ -571,7 +602,7 @@ function publicMatchCard(game, player) {
 function publicMatchHistory(player, mode, params) {
   const games = (loadedPublicHistories.get(player.id) ?? [])
     .map((game, index) => ({ ...game, index, playedAt: new Date(game.playedAt) }));
-  const options = [["all", "All"], ["4", "4 players"], ["2", "2 players"]];
+  const options = [["all", "All"], ["4", "4P"], ["2", "1v1"]];
   const defaultFormat = mode === "classic1v1" ? "2" : "all";
   const requested = params.get("queue");
   const filter = options.some(([value]) => value === requested) ? requested : defaultFormat;
@@ -597,17 +628,8 @@ function snapshotPlayerProfile(player, params) {
     </div>
     <div class="profile-grid">
       <aside class="profile-sidebar" aria-label="Player statistics">
-        <section class="panel ranked-summary snapshot-profile">
-          <div class="panel-head"><div><h2>Ranked</h2>${leaderboardSource(mode)}</div>
-            ${controls("mode", "Ranked stats mode", modeOptions, mode, next => profileLink(player.id, next, params.get("queue")))}
-          </div>
-          ${stats ? `<div class="rank-identity">${division(stats)}<span class="muted">Global rank #${rank(stats.rank)}</span></div>
-          <dl class="profile-stats">
-            <div><dt>Rating</dt><dd>${rank(stats.rating)}</dd></div>
-            <div><dt>Win rate</dt><dd>${percent(stats.winRate)}</dd></div>
-            <div><dt>Games</dt><dd>${rank(stats.games)}</dd></div>
-          </dl>` : `<p class="empty">This player is outside the captured top ${liveBoards[mode].players.length} for this mode.</p>`}
-        </section>
+        ${profileSummary(stats, mode, next => profileLink(player.id, next, params.get("queue")),
+          `This player is outside the captured top ${rank(liveBoards[mode].players.length)} for this mode.`)}
         ${snapshotRatingChart(player, mode, stats)}
       </aside>
       <section class="panel empty public-match-loading" aria-label="Match history" aria-busy="true"><p>Loading match history…</p></section>
@@ -653,12 +675,21 @@ function playerProfile(player, params) {
 }
 
 function matchStandings(match) {
+  return standingsTable(match.results, result => playerLink(playersById.get(result.playerId), match.mode),
+    result => finish(result, match.mode));
+}
+
+function missingResult(label) {
+  return `<span class="muted" title="${label} unavailable">—</span>`;
+}
+
+function standingsTable(results, renderPlayer, renderResult) {
   return `<table class="history">
     <caption class="sr-only">Match standings</caption>
-    <thead><tr><th scope="col">Result</th><th scope="col">Player</th><th scope="col" class="numeric">Points</th><th scope="col" class="numeric">Rating change</th></tr></thead>
-    <tbody>${match.results.map(result => `<tr><td>${finish(result, match.mode)}</td>
-      <td>${playerLink(playersById.get(result.playerId), match.mode)}</td>
-      <td class="numeric">${result.points}</td><td class="numeric ${result.delta > 0 ? "positive" : "negative"}">${signed(result.delta)}</td></tr>`).join("")}</tbody>
+    <thead><tr><th scope="col">Result</th><th scope="col">Player</th><th scope="col" class="numeric">Points</th></tr></thead>
+    <tbody>${results.map(result => `<tr><td>${renderResult(result)}</td>
+      <td>${renderPlayer(result)}</td>
+      <td class="numeric">${result.points ?? missingResult("Points")}</td></tr>`).join("")}</tbody>
   </table>`;
 }
 

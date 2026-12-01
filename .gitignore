@@ -1,8 +1,10 @@
 /node_modules/
 /.openai/
+/.netlify/
 /data/
 /dist/server/
 /dist/leaderboard-snapshot.js
 /dist/match-history.js
+/dist/recent-finishes.json
 .env
 .env.*

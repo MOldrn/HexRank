@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import vm from "node:vm";
 import { chromium } from "playwright";
+import { writeRecentFinishes } from "./recent-finishes.mjs";
 
 const dist = new URL("../dist/", import.meta.url);
 const data = new URL("../data/", import.meta.url);
@@ -326,6 +327,7 @@ const refreshed = Object.fromEntries(Object.keys(players).flatMap(id => {
 const capturedDepths = Object.fromEntries([...depth].filter(([id]) => Object.hasOwn(players, id)));
 const historyData = JSON.stringify({ collectedAt: new Date().toISOString(), players, refreshed, depth: capturedDepths });
 await saveJson(published, `const colonistMatchHistory = JSON.parse(${JSON.stringify(historyData)});\n`);
+await writeRecentFinishes(players, dist);
 console.log(`Saved ${Object.keys(players).length}/${cohort.size} profiles, including ${matchesByPlayer.size} from the current checkpoint.`);
 if (backfill) {
   const complete = Object.entries(players).filter(([id, games]) => completeHistory(id, games)).length;
