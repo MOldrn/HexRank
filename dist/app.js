@@ -1,0 +1,762 @@
+const view = document.querySelector("#view");
+const hero = document.querySelector(".hero");
+const search = document.querySelector("#search-input");
+const searchForm = document.querySelector("#player-search");
+const suggestionsList = document.querySelector("#player-suggestions");
+const playerLookup = searchForm.parentElement;
+const heroContent = playerLookup.parentElement;
+const headerLookup = document.querySelector(".header-lookup");
+let suggestedPlayers = [];
+let activeSuggestion = -1;
+const leaderboardPageSize = 100;
+const matchBatchSize = 20;
+const modeKeys = Object.keys(modes);
+const finishes = ["", "1st", "2nd", "3rd", "4th"];
+const rankFormat = new Intl.NumberFormat("en");
+const rank = value => rankFormat.format(value);
+const signed = value => value > 0 ? `+${value}` : `${value}`;
+const snapshotDate = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Zagreb" });
+const rankArtwork = new Set(["diamond", "platinum", "gold", "silver"]);
+
+function safeDecode(value) {
+  try { return decodeURIComponent(value); } catch { return ""; }
+}
+
+function escapeText(value) {
+  const span = document.createElement("span");
+  span.textContent = value;
+  return span.innerHTML;
+}
+
+function routeUrl(path, options = {}) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(options)) {
+    if (value) params.set(key, value);
+  }
+  return `#${path}${params.size ? `?${params}` : ""}`;
+}
+
+function href(url) {
+  return url.replaceAll("&", "&amp;");
+}
+
+function profileLink(id, mode, queue, page) {
+  return routeUrl(`player/${encodeURIComponent(id)}`, { mode: !liveBoards && mode === defaultMode ? "" : mode, queue, page: page > 1 ? page : "" });
+}
+
+function leaderboardLink(mode, page, country) {
+  return routeUrl("leaderboard", {
+    mode: mode === defaultMode ? "" : mode,
+    country,
+    page: page > 1 ? page : ""
+  });
+}
+
+function selectedMode(params, key, fallback) {
+  const value = params.get(key);
+  return modeKeys.includes(value) ? value : fallback;
+}
+
+function avatar(player) {
+  return `<span class="avatar ${player.color}" aria-hidden="true">${escapeText(player.name.slice(0, 2).toUpperCase())}</span>`;
+}
+
+function division(player) {
+  return `<span class="division ${player.division?.toLowerCase() ?? ""}">${rankEmblem(player)} ${player.division ?? "—"}</span>`;
+}
+
+function rankEmblem(stats) {
+  const tier = stats.division?.toLowerCase();
+  return rankArtwork.has(tier) ? `<img class="rank-emblem" src="./ranks/${tier}.svg" alt="" width="72" height="72">` : "";
+}
+
+function finish(result, mode) {
+  const label = mode === defaultMode ? finishes[result.place] : (result.place === 1 ? "W" : "L");
+  const tone = mode === defaultMode ? result.place : (result.place === 1 ? 1 : 4);
+  return `<span class="finish place-${tone}">${label}</span>`;
+}
+
+function countryFlag(player) {
+  if (!knownFlags.has(player.country)) return "";
+  const code = player.country.toLowerCase();
+  const country = escapeText(regions.of(player.country)).replaceAll('"', "&quot;");
+  return `<img class="country-flag" src="./flags/${code}.svg" width="20" height="15" alt="${country}" title="${country}">`;
+}
+
+function playerLink(player, mode) {
+  return `<a class="player-link" href="${profileLink(player.id, mode)}">${avatar(player)}<span class="player-name">${escapeText(player.name)}${countryFlag(player)}</span></a>`;
+}
+
+function controls(prefix, label, options, current, link) {
+  return `<nav class="segmented" aria-label="${label}">${options.map(([value, name]) =>
+    `<a id="${prefix}-${value || "all"}" href="${href(link(value))}"${current === value ? ' aria-current="true"' : ""}>${name}</a>`
+  ).join("")}</nav>`;
+}
+
+const modeOptions = modeKeys.map(key => [key, modes[key].shortLabel]);
+
+function currentPage(requested, total) {
+  return Math.min(total, Math.max(1, Number.parseInt(requested, 10) || 1));
+}
+
+function pagination(page, totalPages, url) {
+  if (totalPages < 2) return "";
+  const pages = Array.from({ length: totalPages }, (_, index) => {
+    const number = index + 1;
+    return number === page
+      ? `<span aria-current="page" aria-label="Page ${number}">${number}</span>`
+      : `<a href="${href(url(number))}" aria-label="Page ${number}">${number}</a>`;
+  }).join("");
+  return `<nav class="pagination" aria-label="Leaderboard pages">${pages}</nav>`;
+}
+
+function tableFooter(start, length, total, page, totalPages, url) {
+  return `<div class="table-footer">
+    <span>Showing ${rank(start + 1)}–${rank(start + length)} of ${rank(total)} players</span>
+    ${pagination(page, totalPages, url)}
+  </div>`;
+}
+
+function leaderboardSource(mode, country = "") {
+  const board = liveBoards[mode];
+  return `<p>${country ? "From the global top" : "Top"} ${rank(board.players.length)} · Updated <time datetime="${board.collectedAt}">${snapshotDate.format(new Date(board.collectedAt))}</time></p>`;
+}
+
+const leaderboardCountries = [...new Set(modeKeys.flatMap(mode =>
+  leagues[mode].rankings.map(player => player.country)
+))].filter(code => /^[A-Z]{2}$/.test(code ?? "") && code !== "ZZ")
+  .map(code => [code, regions.of(code)])
+  .sort(([, first], [, second]) => first.localeCompare(second));
+
+function leaderboard(params) {
+  const mode = selectedMode(params, "mode", defaultMode);
+  const country = leaderboardCountries.find(([code]) => code === params.get("country")?.toUpperCase())?.[0] ?? "";
+  const rankings = leagues[mode].rankings;
+  const results = country ? rankings.filter(player => player.country === country) : rankings;
+  const totalPages = Math.ceil(results.length / leaderboardPageSize);
+  const page = currentPage(params.get("page"), totalPages);
+  const start = (page - 1) * leaderboardPageSize;
+  const rows = results.slice(start, start + leaderboardPageSize);
+  const pageLink = next => leaderboardLink(mode, next, country);
+  view.innerHTML = `
+    <section aria-labelledby="view-heading">
+      <div class="section-head">
+        <div>
+          <h1 id="view-heading" tabindex="-1">Leaderboard</h1>
+          ${liveBoards ? leaderboardSource(mode, country) : ""}
+        </div>
+        <div class="leaderboard-controls">
+          <label class="leaderboard-country">
+            <span class="sr-only">Country</span>
+            <select id="leaderboard-country" data-mode="${mode}">
+              <option value="">Global</option>
+              ${leaderboardCountries.map(([code, name]) =>
+                `<option value="${code}"${code === country ? " selected" : ""}>${escapeText(name)}</option>`
+              ).join("")}
+            </select>
+          </label>
+          ${controls("mode", "Leaderboard mode", modeOptions, mode, value => leaderboardLink(value, 1, country))}
+        </div>
+      </div>
+      ${rows.length ? `<div class="panel">
+        <div class="table-scroll">
+          <table class="leaderboard">
+            <thead><tr>
+              <th scope="col">${country ? "Country rank" : "Rank"}</th><th scope="col">Player</th><th scope="col">Division</th>
+              <th scope="col" class="numeric">Rating</th><th scope="col" class="numeric">Win rate</th>
+              <th scope="col" class="numeric">Games</th>${liveBoards ? "" : '<th scope="col">Last 5</th>'}
+            </tr></thead>
+            <tbody>${rows.map((player, index) => {
+              const position = country ? start + index + 1 : player.rank;
+              return `
+              <tr>
+                <td class="position ${position <= 3 ? "top" : ""}">#${position}</td>
+                <td>${playerLink(player, mode)}</td>
+                <td>${division(player)}</td>
+                <td class="numeric rating">${rank(player.rating)}</td>
+                <td class="numeric winrate">${percent(player.winRate)}</td>
+                <td class="numeric muted">${player.games}</td>
+                ${liveBoards ? "" : `<td><div class="finishes">${player.recent.map(result => finish(result, mode)).join("")}</div></td>`}
+              </tr>`;
+            }).join("")}</tbody>
+          </table>
+        </div>
+        ${tableFooter(start, rows.length, results.length, page, totalPages, pageLink)}
+      </div>` : '<div class="panel empty"><p>No players from this country in the current standings for this mode.</p></div>'}
+    </section>`;
+}
+
+function searchResults(params) {
+  const query = (params.get("q") || "").trim();
+  const results = findPlayers(query);
+  search.value = query;
+  view.innerHTML = `
+    <section class="search-results" aria-labelledby="view-heading">
+      <div class="section-head"><div><h2 id="view-heading" tabindex="-1">Search results</h2><p>${results.length} ${results.length === 1 ? "player" : "players"} for “${escapeText(query)}”</p></div></div>
+      ${results.length ? `<ul class="panel player-results">${results.map(player => `<li>${playerLink(player)}</li>`).join("")}</ul>`
+      : `<div class="panel empty"><h3>No players found</h3>
+        ${liveBoards ? '<p>Search covers players in the captured 4P and 1v1 standings.</p>'
+        : `<p class="search-examples">Try <a href="${profileLink("piptheory")}">PipTheory</a> or <a href="${profileLink("brickharbor")}">BrickHarbor</a>.</p>`}
+      </div>`}
+    </section>`;
+}
+
+function findPlayers(query) {
+  const term = query.trim().toLowerCase();
+  if (!term) return [];
+  return players
+    .filter(player => player.id.includes(term))
+    .sort((a, b) => Number(b.id.startsWith(term)) - Number(a.id.startsWith(term)));
+}
+
+function closeSuggestions() {
+  suggestedPlayers = [];
+  activeSuggestion = -1;
+  suggestionsList.hidden = true;
+  search.setAttribute("aria-expanded", "false");
+  search.removeAttribute("aria-activedescendant");
+}
+
+function updateSuggestions() {
+  closeSuggestions();
+  suggestedPlayers = findPlayers(search.value).slice(0, 5);
+  if (!suggestedPlayers.length) return;
+  suggestionsList.innerHTML = suggestedPlayers.map(player => `
+    <li id="suggestion-${encodeURIComponent(player.id)}" role="option" aria-selected="false" data-player="${encodeURIComponent(player.id)}">
+      ${avatar(player)}<span class="player-name suggestion-name">${escapeText(player.name)}${countryFlag(player)}</span>
+    </li>`).join("");
+  suggestionsList.hidden = false;
+  search.setAttribute("aria-expanded", "true");
+}
+
+function moveSuggestion(event) {
+  if (event.key === "Escape" && !suggestionsList.hidden) {
+    event.preventDefault();
+    closeSuggestions();
+    return;
+  }
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+  if (suggestionsList.hidden) updateSuggestions();
+  if (!suggestedPlayers.length) return;
+
+  event.preventDefault();
+  const options = suggestionsList.children;
+  options[activeSuggestion]?.setAttribute("aria-selected", "false");
+  const offset = event.key === "ArrowDown" ? 1 : -1;
+  const index = activeSuggestion === -1 && offset === -1 ? options.length - 1 : activeSuggestion + offset;
+  activeSuggestion = (index + options.length) % options.length;
+  const option = options[activeSuggestion];
+  option.setAttribute("aria-selected", "true");
+  search.setAttribute("aria-activedescendant", option.id);
+  option.scrollIntoView({ block: "nearest" });
+}
+
+function ratingChart(series, division, label, daily = false) {
+  if (!series.length) return `<section class="panel chart">
+    <div class="panel-head"><div><h3>Rating trend</h3><p>No rating recorded for this mode yet.</p></div></div>
+  </section>`;
+  const first = series[0];
+  const latest = series.at(-1);
+  const ratings = series.map(point => point.rating);
+  const low = Math.floor((Math.min(...ratings) - 5) / 25) * 25;
+  const high = Math.ceil((Math.max(...ratings) + 5) / 25) * 25;
+  const multiple = series.length > 1;
+  const delta = latest.rating - first.rating;
+  const points = series.map((point, index) => {
+    const progress = daily ? (point.playedAt - first.playedAt) / Math.max(1, latest.playedAt - first.playedAt)
+      : index / Math.max(1, series.length - 1);
+    return { x: multiple ? 20 + 560 * progress : 300, y: 15 + 125 * (high - point.rating) / (high - low) };
+  });
+  const line = points.map(({ x, y }) => `${x},${y}`).join(" ");
+  const description = multiple ? `Rating from ${rank(first.rating)} to ${rank(latest.rating)} across ${series.length} ${daily ? "daily snapshots" : "ranked games"}`
+    : `Rating ${rank(first.rating)} on ${formatDate(first.playedAt)}`;
+  return `<section class="panel chart ${division?.toLowerCase() ?? ""}">
+    <div class="panel-head"><div><h3>Rating trend</h3><p>${label}</p></div>
+      <strong class="${multiple ? (delta >= 0 ? "positive" : "negative") : ""}">${multiple ? signed(delta) : rank(latest.rating)}</strong>
+    </div>
+    <div class="chart-body">
+      <div class="chart-labels" aria-hidden="true"><span>${rank(high)}</span><span>${rank(low)}</span></div>
+      <svg viewBox="0 0 600 155" preserveAspectRatio="none" role="img" aria-label="${description}">
+        <defs><linearGradient id="chart-fill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#aab7ff" stop-opacity=".29"/><stop offset="1" stop-color="#aab7ff" stop-opacity="0"/></linearGradient></defs>
+        <path class="chart-grid" d="M0 15H600 M0 77.5H600 M0 140H600" vector-effect="non-scaling-stroke"/>
+        ${multiple ? `<polygon points="20,140 ${line} 580,140" fill="url(#chart-fill)"/>
+        <polyline class="chart-trend" points="${line}" fill="none" stroke-width="2.5" vector-effect="non-scaling-stroke"/>` : ""}
+        ${(daily || !multiple) ? points.map(({ x, y }, index) => `<ellipse class="chart-point" cx="${x}" cy="${y}" rx="${multiple ? 8 : 12}" ry="${multiple ? 2.5 : 4}">
+          <title>${formatDate(series[index].playedAt)} · ${rank(series[index].rating)}</title>
+        </ellipse>`).join("") : ""}
+      </svg>
+    </div>
+    <div class="chart-dates${multiple ? "" : " chart-dates-single"}" aria-hidden="true"><span>${formatDate(first.playedAt)}</span>${multiple ? `<span>${formatDate(latest.playedAt)}</span>` : ""}</div>
+  </section>`;
+}
+
+function snapshotRatingChart(player, mode, stats) {
+  const history = typeof colonistRatingHistory === "undefined" ? [] : colonistRatingHistory;
+  const series = history.flatMap(({ day, ratings }) => {
+    const entry = ratings[mode].find(([id]) => id === player.id);
+    return entry ? [{ playedAt: new Date(day), rating: entry[1] }] : [];
+  });
+  if (!series.length && stats) series.push({ playedAt: new Date(colonistSnapshot.day), rating: stats.rating });
+  return ratingChart(series, stats?.division, "Daily snapshots", true);
+}
+
+function recentForm(results) {
+  const places = Math.max(...results.map(result => result.seats ?? modes[result.mode]?.points.length ?? result.place));
+  const counts = Array(places + 1).fill(0);
+  for (const { place } of results) counts[place]++;
+  const distribution = counts.slice(1).map((count, index) => {
+    const place = index + 1;
+    return { label: finishes[place] ?? `${place}th`, count, tone: `place-${Math.min(place, 4)}` };
+  });
+  const wins = counts[1];
+  const losses = results.length - wins;
+  const winRate = Math.round(100 * wins / results.length);
+  return `
+    <div class="recent-overview">
+      <div class="form-ring" style="--form-win-rate: ${winRate}%" aria-label="${winRate}% win rate" role="img"><span aria-hidden="true">${winRate}%</span></div>
+      <div class="recent-label"><h2>Last ${results.length}</h2>
+        <p><span class="positive">${wins}W</span> <span class="negative">${losses}L</span></p></div>
+    </div>
+    <div class="recent-placements">
+      <h3>Finish distribution</h3>
+      <div class="placement-strip" aria-hidden="true">${distribution.filter(({ count }) => count > 0).map(({ count, tone }) =>
+        `<span class="${tone}" style="flex: ${count}"></span>`).join("")}</div>
+      <dl>${distribution.map(({ label, count, tone }) => `<div>
+        <dt class="finish ${tone}">${label}</dt><dd>${count}</dd>
+      </div>`).join("")}</dl>
+    </div>`;
+}
+
+function finishDistribution(stats) {
+  const distribution = finishes.slice(1).map((label, index) => {
+    const count = stats.matches.filter(result => result.place === index + 1).length;
+    return { label, share: 100 * count / stats.games };
+  });
+  return `<section class="panel placements">
+    <h2>Finish distribution</h2>
+    <div class="placement-strip" aria-hidden="true">${distribution.map(({ share }, index) =>
+      `<span class="place-${index + 1}" style="width: ${share}%"></span>`).join("")}</div>
+    <dl>${distribution.map(({ label, share }) => `<div><dt>${label}</dt><dd>${percent(share)}</dd></div>`).join("")}</dl>
+  </section>`;
+}
+
+function profileSummary(stats, mode, link) {
+  return `<section class="panel ranked-summary">
+    <div class="panel-head">
+      <h2>Ranked</h2>
+      ${controls("mode", "Ranked stats mode", modeOptions, mode, link)}
+    </div>
+    <div class="rank-identity">
+      ${rankEmblem(stats)}
+      <div><strong class="division ${stats.division.toLowerCase()}">${stats.division}</strong>
+      <span class="muted">Global rank #${rank(stats.rank)}</span>
+      <span class="muted country-rank"><strong>#${rank(stats.countryRank)}</strong> in ${escapeText(regions.of(stats.country))}</span>
+    </div>
+    </div>
+    <dl class="profile-stats">
+      <div><dt>Rating</dt><dd>${rank(stats.rating)}</dd></div>
+      <div><dt>W / L</dt><dd>${stats.wins} <span class="muted">/</span> ${stats.losses}</dd></div>
+      <div><dt>Win rate</dt><dd>${percent(stats.winRate)}</dd></div>
+    </dl>
+  </section>`;
+}
+
+function matchCard(result) {
+  const match = matches.get(result.matchId);
+  const won = result.place === 1;
+  const outcome = result.mode === defaultMode ? `${finishes[result.place]} place` : (won ? "Victory" : "Defeat");
+  const detailsId = `match-expanded-${match.id}`;
+  return `<li class="match-card ${won ? "match-win" : "match-loss"}">
+    <div class="match-card-summary">
+      <div class="match-queue">
+        <span class="match-result-token" aria-hidden="true">${finish(result, result.mode)}</span>
+        <div><strong>Ranked ${modes[result.mode].shortLabel}</strong><span>${result.points} VP</span><span class="sr-only">${outcome}</span></div>
+      </div>
+      <div class="match-score">
+        <strong class="${result.delta > 0 ? "positive" : "negative"}">${signed(result.delta)} <small>rating</small></strong>
+      </div>
+      <ul class="match-lineup" aria-label="Players in finish order">${match.results.map(({ playerId, place }) => {
+        const entrant = playersById.get(playerId);
+        return `<li><a class="lineup-player${playerId === result.playerId ? " lineup-viewed" : ""}" href="${profileLink(playerId, result.mode)}">
+          ${avatar(entrant)}<span>${entrant.name}</span><small>${finishes[place]}</small>
+        </a></li>`;
+      }).join("")}</ul>
+      <button class="match-detail-toggle" type="button" aria-expanded="false" aria-controls="${detailsId}" aria-label="Details for ranked ${modes[result.mode].shortLabel} match on ${formatDate(result.playedAt)}">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </div>
+    <div class="match-expanded table-scroll" id="${detailsId}" hidden>${matchStandings(match)}</div>
+  </li>`;
+}
+
+function matchGroups(rows, renderCard = matchCard) {
+  const byDate = new Map();
+  for (const result of rows) {
+    const day = result.playedAt.toISOString().slice(0, 10);
+    if (!byDate.has(day)) byDate.set(day, []);
+    byDate.get(day).push(result);
+  }
+  return Array.from(byDate, ([day, results]) => `
+    <section class="match-day" aria-labelledby="matches-${day}">
+      <h2 id="matches-${day}"><time datetime="${day}">${formatDate(results[0].playedAt)}</time></h2>
+      <ul class="match-list">${results.map(renderCard).join("")}</ul>
+    </section>
+  `).join("");
+}
+
+function appendMatchHistory(container, rows, renderCard) {
+  if (!rows.length) return;
+  let visible = Math.min(rows.length, matchBatchSize);
+  const summary = document.createElement("section");
+  summary.className = "panel recent-form";
+  summary.innerHTML = recentForm(rows.slice(0, visible));
+  container.prepend(summary);
+
+  const groups = document.createElement("div");
+  groups.className = "match-batches";
+  groups.innerHTML = matchGroups(rows.slice(0, visible), renderCard);
+  container.append(groups);
+  if (visible === rows.length) return;
+
+  const more = document.createElement("button");
+  more.type = "button";
+  more.className = "page-link match-load-more";
+  more.textContent = "Load more";
+  more.addEventListener("click", () => {
+    const next = Math.min(rows.length, visible + matchBatchSize);
+    const fragment = document.createElement("template");
+    fragment.innerHTML = matchGroups(rows.slice(visible, next), renderCard);
+    const firstNewControl = fragment.content.querySelector(".match-detail-toggle");
+    const first = fragment.content.firstElementChild;
+    const last = groups.lastElementChild;
+    if (first && last && first.getAttribute("aria-labelledby") === last.getAttribute("aria-labelledby")) {
+      last.querySelector(".match-list").append(...first.querySelector(".match-list").children);
+      first.remove();
+    }
+    groups.append(fragment.content);
+    visible = next;
+    summary.innerHTML = recentForm(rows.slice(0, visible));
+    firstNewControl?.focus({ preventScroll: true });
+    if (visible === rows.length) more.remove();
+  });
+  container.append(more);
+}
+
+function publicFinish(game) {
+  if (game.seats === 2) return finish(game, "classic1v1");
+  if (game.seats === 4) return finish(game, defaultMode);
+  return `<span class="finish place-${game.place === 1 ? 1 : 4}">${game.place}/${game.seats}</span>`;
+}
+
+let publicHistoryRequest;
+let publicPlacements;
+const loadedPublicHistories = new Map();
+
+function loadPublicHistory() {
+  if (publicHistoryRequest) return publicHistoryRequest;
+  publicHistoryRequest = new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "./match-history.js";
+    script.onload = resolve;
+    script.onerror = () => {
+      script.remove();
+      publicHistoryRequest = null;
+      reject();
+    };
+    document.head.append(script);
+  });
+  return publicHistoryRequest;
+}
+
+async function loadPlayerHistory(id) {
+  if (location.protocol !== "file:") {
+    try {
+      const response = await fetch(`./api/player-history?player=${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(5000) });
+      if (response.ok) {
+        const games = await response.json();
+        if (Array.isArray(games)) {
+          loadedPublicHistories.set(id, games);
+          return;
+        }
+      }
+    } catch {
+      // The bundled snapshot remains available if the live history request fails.
+    }
+  }
+  await loadPublicHistory();
+  const players = colonistMatchHistory.players;
+  loadedPublicHistories.set(id, Object.hasOwn(players, id) ? players[id] : []);
+}
+
+function publicMatchPlacements(game, player) {
+  if (game.standings?.length === game.seats) {
+    return game.standings.map(({ name, place, points }) => ({ id: name.toLowerCase(), name, place, points }));
+  }
+  if (!publicPlacements && typeof colonistMatchHistory !== "undefined") {
+    publicPlacements = new Map();
+    for (const [id, games] of Object.entries(colonistMatchHistory.players)) {
+      for (const result of games) {
+        if (!result.id) continue;
+        if (!publicPlacements.has(result.id)) publicPlacements.set(result.id, { reports: new Map() });
+        const entry = publicPlacements.get(result.id);
+        entry.reports.set(id, { seats: result.seats, place: result.place });
+        if (result.standings?.length === result.seats) entry.standings = result.standings;
+      }
+    }
+  }
+  const saved = publicPlacements?.get(game.id);
+  const standings = saved?.standings;
+  if (standings?.length === game.seats) {
+    return standings.map(({ name, place, points }) => ({ id: name.toLowerCase(), name, place, points }));
+  }
+  const participants = game.players.map(name => name.toLowerCase());
+  const completeDuel = game.seats === 2 && participants.length === 2 &&
+    new Set(participants).size === 2 && participants.includes(player.id) && [1, 2].includes(game.place);
+  return game.players.map(name => {
+    const id = name.toLowerCase();
+    const report = saved?.reports.get(id);
+    const place = id === player.id ? game.place
+      : report?.seats === game.seats ? report.place
+      : completeDuel ? 3 - game.place : null;
+    return { name, id, place };
+  });
+}
+
+function publicLineupPlayer({ id, name }, player) {
+  const entry = playersById.get(id);
+  const label = `${avatar(entry ?? { name, color: player.color })}<span>${escapeText(name)}</span>`;
+  if (entry && id !== player.id) return `<a class="lineup-player" href="${href(profileLink(id))}">${label}</a>`;
+  return `<span class="lineup-player${id === player.id ? " lineup-viewed" : ""}">${label}</span>`;
+}
+
+function publicMatchCard(game, player) {
+  const detailsId = `public-match-${game.index}`;
+  const lineup = publicMatchPlacements(game, player).sort((a, b) => (a.place ?? Infinity) - (b.place ?? Infinity));
+  const placement = place => finishes[place] ?? String(place);
+  const ownPoints = lineup.find(entrant => entrant.id === player.id)?.points;
+  const hasPoints = lineup.some(entrant => Number.isInteger(entrant.points));
+  return `<li class="match-card ${game.place === 1 ? "match-win" : "match-loss"}">
+    <div class="match-card-summary">
+      <div class="match-queue">
+        <span class="match-result-token">${publicFinish(game)}</span>
+        <div><strong>${game.seats} Players</strong><span>${Number.isInteger(ownPoints) ? `${ownPoints} VP · ` : ""}${game.duration}</span></div>
+      </div>
+      <ul class="match-lineup" aria-label="Players">${lineup.map(entrant => `<li>${publicLineupPlayer(entrant, player)}
+        ${entrant.place ? `<small>${placement(entrant.place)}</small>` : ""}</li>`).join("")}</ul>
+      <button class="match-detail-toggle" type="button" aria-expanded="false" aria-controls="${detailsId}" aria-label="Match ${game.index + 1} details">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </div>
+    <div id="${detailsId}" class="match-expanded" hidden>
+      <dl class="public-match-details">
+        <div><dt>Finish</dt><dd>${game.place} of ${game.seats}</dd></div>
+        <div><dt>Played</dt><dd><time datetime="${game.playedAt.toISOString()}">${snapshotDate.format(game.playedAt)}</time></dd></div>
+        <div><dt>Duration</dt><dd>${game.duration}</dd></div>
+      </dl>
+      <div class="table-scroll">
+        <table class="history">
+          <caption class="sr-only">Match standings</caption>
+          <thead><tr><th scope="col">Place</th><th scope="col">Player</th>${hasPoints ? '<th scope="col" class="numeric">VP</th>' : ""}</tr></thead>
+          <tbody>${lineup.map(entrant => `<tr>
+            <td>${entrant.place ? placement(entrant.place) : '<span title="Finish unavailable">—</span>'}</td>
+            <td>${publicLineupPlayer(entrant, player)}</td>
+            ${hasPoints ? `<td class="numeric">${entrant.points ?? "—"}</td>` : ""}
+          </tr>`).join("")}</tbody>
+        </table>
+      </div>
+    </div>
+  </li>`;
+}
+
+function publicMatchHistory(player, mode, params) {
+  const games = (loadedPublicHistories.get(player.id) ?? [])
+    .map((game, index) => ({ ...game, index, playedAt: new Date(game.playedAt) }));
+  const options = [["all", "All"], ["4", "4 players"], ["2", "2 players"]];
+  const defaultFormat = mode === "classic1v1" ? "2" : "all";
+  const requested = params.get("queue");
+  const filter = options.some(([value]) => value === requested) ? requested : defaultFormat;
+  const rows = filter === "all" ? games : games.filter(game => game.seats === Number(filter));
+  const history = document.createElement("section");
+  history.className = "match-feed public-match-feed";
+  history.setAttribute("aria-label", "Match history");
+  history.innerHTML = games.length ? `${controls("filter", "Match format", options, filter, next => profileLink(player.id, mode, next === defaultFormat ? "" : next))}
+    ${rows.length ? "" : '<p class="empty">No games in this format in the captured history.</p>'}`
+    : '<section class="panel empty"><h2>Match history</h2><p>No public games have been collected for this player.</p></section>';
+  if (rows.length) appendMatchHistory(history, rows, game => publicMatchCard(game, player));
+  return history;
+}
+
+function snapshotPlayerProfile(player, params) {
+  const fallback = modeKeys.find(key => leagues[key].byPlayer.has(player.id)) ?? defaultMode;
+  const mode = selectedMode(params, "mode", fallback);
+  const stats = leagues[mode].byPlayer.get(player.id);
+  const historyLoaded = loadedPublicHistories.has(player.id);
+  view.innerHTML = `
+    <div class="profile-heading panel">
+      <div class="profile-identity">${avatar(player)}<div class="player-name"><h1 id="view-heading" tabindex="-1">${escapeText(player.name)}</h1>${countryFlag(player)}</div></div>
+    </div>
+    <div class="profile-grid">
+      <aside class="profile-sidebar" aria-label="Player statistics">
+        <section class="panel ranked-summary snapshot-profile">
+          <div class="panel-head"><div><h2>Ranked</h2>${leaderboardSource(mode)}</div>
+            ${controls("mode", "Ranked stats mode", modeOptions, mode, next => profileLink(player.id, next, params.get("queue")))}
+          </div>
+          ${stats ? `<div class="rank-identity">${division(stats)}<span class="muted">Global rank #${rank(stats.rank)}</span></div>
+          <dl class="profile-stats">
+            <div><dt>Rating</dt><dd>${rank(stats.rating)}</dd></div>
+            <div><dt>Win rate</dt><dd>${percent(stats.winRate)}</dd></div>
+            <div><dt>Games</dt><dd>${rank(stats.games)}</dd></div>
+          </dl>` : `<p class="empty">This player is outside the captured top ${liveBoards[mode].players.length} for this mode.</p>`}
+        </section>
+        ${snapshotRatingChart(player, mode, stats)}
+      </aside>
+      <section class="panel empty public-match-loading" aria-label="Match history" aria-busy="true"><p>Loading match history…</p></section>
+    </div>`;
+  const loading = view.querySelector(".public-match-loading");
+  if (historyLoaded) {
+    loading.replaceWith(publicMatchHistory(player, mode, params));
+  } else {
+    loadPlayerHistory(player.id).then(() => {
+      if (loading.isConnected) loading.replaceWith(publicMatchHistory(player, mode, params));
+    }).catch(() => {
+      if (!loading.isConnected) return;
+      loading.removeAttribute("aria-busy");
+      loading.innerHTML = "<p>Match history could not load. Reload the page to try again.</p>";
+    });
+  }
+}
+
+function playerProfile(player, params) {
+  if (liveBoards) return snapshotPlayerProfile(player, params);
+  const mode = selectedMode(params, "mode", defaultMode);
+  const queue = selectedMode(params, "queue", "");
+  const stats = leagues[mode].byPlayer.get(player.id);
+  const ratingGames = stats.matches.slice(-20);
+  const results = (queue ? leagues[queue].byPlayer.get(player.id).matches.slice()
+    : modeKeys.flatMap(key => leagues[key].byPlayer.get(player.id).matches))
+    .sort((a, b) => b.playedAt - a.playedAt);
+  view.innerHTML = `
+    <div class="profile-heading panel">
+      <div class="profile-identity">${avatar(player)}<div><div class="player-name"><h1 id="view-heading" tabindex="-1">${player.name}</h1>${countryFlag(player)}</div></div></div>
+    </div>
+    <div class="profile-grid">
+      <aside class="profile-sidebar" aria-label="Player statistics">
+        ${profileSummary(stats, mode, next => profileLink(player.id, next, queue))}
+        ${ratingChart(ratingGames, stats.division, `Last ${ratingGames.length} ranked games`)}
+        ${mode === defaultMode ? finishDistribution(stats) : ""}
+      </aside>
+      <section class="match-feed" aria-label="Match history">
+        ${controls("filter", "Match mode filter", [["", "All"], ...modeOptions], queue, next => profileLink(player.id, mode, next))}
+      </section>
+    </div>`;
+  appendMatchHistory(view.querySelector(".match-feed"), results);
+}
+
+function matchStandings(match) {
+  return `<table class="history">
+    <caption class="sr-only">Match standings</caption>
+    <thead><tr><th scope="col">Result</th><th scope="col">Player</th><th scope="col" class="numeric">Points</th><th scope="col" class="numeric">Rating change</th></tr></thead>
+    <tbody>${match.results.map(result => `<tr><td>${finish(result, match.mode)}</td>
+      <td>${playerLink(playersById.get(result.playerId), match.mode)}</td>
+      <td class="numeric">${result.points}</td><td class="numeric ${result.delta > 0 ? "positive" : "negative"}">${signed(result.delta)}</td></tr>`).join("")}</tbody>
+  </table>`;
+}
+
+function matchDetails(match, params) {
+  const back = params.get("back") || "";
+  const [path, query] = back.slice(1).split("?");
+  const backId = path.startsWith("player/") ? path.slice(7) : params.get("player");
+  const player = playersById.get(backId);
+  const backParams = back ? new URLSearchParams(query) : params;
+  const playerBack = player && profileLink(player.id, selectedMode(backParams, "mode", back ? defaultMode : match.mode),
+    selectedMode(backParams, "queue", ""), Number.parseInt(backParams.get("page"), 10));
+  view.innerHTML = `
+    <a class="back" href="${href(playerBack || leaderboardLink(match.mode, 1))}">${player ? `${player.name}’s profile` : "Leaderboard"}</a>
+    <div class="section-head"><div><h1 id="view-heading" tabindex="-1">Match results</h1>
+    <p>${modes[match.mode].label} · <time datetime="${match.playedAt.toISOString()}">${formatDate(match.playedAt)}</time></p></div></div>
+    <div class="panel table-scroll">${matchStandings(match)}</div>`;
+}
+
+function render(moveFocus = false) {
+  closeSuggestions();
+  const previousControl = document.activeElement?.closest(".segmented") ? document.activeElement.id : "";
+  const [path, query] = location.hash.slice(1).split("?");
+  const [route = "", rawId] = path.split("/");
+  const id = safeDecode(rawId || "").toLowerCase();
+  const params = new URLSearchParams(query);
+  const home = !route || route === "home";
+  const searching = route === "search" || (route === "leaderboard" && params.has("q"));
+  const compactLookup = !home && !searching;
+  const destination = compactLookup ? headerLookup : heroContent;
+  if (playerLookup.parentElement !== destination) destination.append(playerLookup);
+  headerLookup.hidden = !compactLookup;
+  hero.hidden = compactLookup;
+  view.hidden = home;
+  document.body.classList.toggle("searching", searching);
+  setCurrentPage("brand-home", home);
+  setCurrentPage("nav-board", route === "leaderboard" && !searching);
+
+  if (!searching) search.value = "";
+  if (home) view.replaceChildren();
+  else if (searching) searchResults(params);
+  else if (route === "leaderboard") leaderboard(params);
+  else if (route === "player" && playersById.has(id)) playerProfile(playersById.get(id), params);
+  else if (route === "match" && matches.has(id)) matchDetails(matches.get(id), params);
+  else view.innerHTML = '<div class="panel empty"><h1 id="view-heading" tabindex="-1">Page not found</h1><p>That player or match may be outside the demo dataset.</p><a class="page-link" href="#home">Search players</a></div>';
+
+  const heading = document.getElementById(home ? "headline" : "view-heading");
+  if (!moveFocus) return;
+  const replacement = previousControl && document.getElementById(previousControl);
+  if (replacement) replacement.focus({ preventScroll: true });
+  else {
+    window.scrollTo(0, 0);
+    heading.focus({ preventScroll: true });
+  }
+}
+
+function setCurrentPage(id, current) {
+  const nav = document.getElementById(id);
+  if (current) nav.setAttribute("aria-current", "page");
+  else nav.removeAttribute("aria-current");
+}
+
+document.querySelector(".skip").addEventListener("click", event => {
+  event.preventDefault();
+  document.querySelector("#main").focus();
+});
+view.addEventListener("click", event => {
+  const toggle = event.target.closest(".match-detail-toggle");
+  if (!toggle) return;
+  const details = document.getElementById(toggle.getAttribute("aria-controls"));
+  const expanded = details.hidden;
+  details.hidden = !expanded;
+  toggle.setAttribute("aria-expanded", String(expanded));
+});
+view.addEventListener("change", event => {
+  const select = event.target;
+  if (select.id === "leaderboard-country") location.hash = leaderboardLink(select.dataset.mode, 1, select.value);
+});
+search.addEventListener("input", updateSuggestions);
+search.addEventListener("focus", updateSuggestions);
+search.addEventListener("keydown", moveSuggestion);
+searchForm.addEventListener("focusout", event => {
+  if (!searchForm.contains(event.relatedTarget)) closeSuggestions();
+});
+suggestionsList.addEventListener("pointerdown", event => {
+  if (event.target.closest("[data-player]")) event.preventDefault();
+});
+suggestionsList.addEventListener("click", event => {
+  const option = event.target.closest("[data-player]");
+  if (option) location.hash = profileLink(safeDecode(option.dataset.player));
+});
+searchForm.addEventListener("submit", event => {
+  event.preventDefault();
+  const query = search.value.trim();
+  if (!query) return;
+  const player = suggestedPlayers[activeSuggestion] || playersById.get(query.toLowerCase());
+  const url = player ? profileLink(player.id) : routeUrl("search", { q: query });
+  if (location.hash === url) render(true);
+  else location.hash = url;
+});
+window.addEventListener("hashchange", () => render(true));
+render();

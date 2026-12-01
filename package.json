@@ -1,0 +1,10 @@
+{
+  "name": "hexrank",
+  "private": true,
+  "scripts": {
+    "collect:leaderboards": "node scripts/collect-leaderboards.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.65.1"
+  }
+}

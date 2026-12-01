@@ -1,0 +1,8 @@
+/node_modules/
+/.openai/
+/data/
+/dist/server/
+/dist/leaderboard-snapshot.js
+/dist/match-history.js
+.env
+.env.*

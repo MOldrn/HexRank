@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Look up ranked Classic 4 Player and 1v1 players in HexRank’s Colonist leaderboard snapshots.">
+  <meta name="theme-color" content="#eae1d2">
+  <title>HexRank</title>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <script src="./theme.js"></script>
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./leaderboard-snapshot.js"></script>
+  <script defer src="./tracked-players.js"></script>
+  <script defer src="./data.js"></script>
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#home" id="brand-home" aria-label="HexRank home" aria-current="page"><span class="brand-icon" aria-hidden="true">⬢</span>Hex<span>Rank</span></a>
+      <nav aria-label="Main navigation">
+        <a href="#leaderboard" id="nav-board">Leaderboard</a>
+      </nav>
+      <div class="header-lookup" hidden></div>
+      <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Dark mode" title="Toggle dark mode" aria-pressed="false" hidden>
+        <svg class="moon-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M20 15.3A8.8 8.8 0 0 1 8.7 4a8.6 8.6 0 1 0 11.3 11.3Z"/></svg>
+        <svg class="sun-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/></svg>
+      </button>
+    </div>
+  </header>
+  <main class="container" id="main" tabindex="-1">
+    <section class="hero" aria-labelledby="headline">
+      <div class="hero-content">
+        <svg class="board-mark" viewBox="0 0 164 104" aria-hidden="true">
+          <path class="board-trail" d="M6 65 32 54l24 15 24-33 22 18 26-14 29 12"/>
+          <g transform="translate(25 26) rotate(-10 25 27)">
+            <path class="board-tile tile-field" d="m25 0 23 13v27L25 54 2 40V13Z"/>
+            <path class="tile-detail" d="M17 37c4-13 11-16 16-19m-16 19c1-9 3-13 6-16m-6 16c5-5 10-8 16-8"/>
+          </g>
+          <g transform="translate(61 6) rotate(6 25 27)">
+            <path class="board-tile tile-water" d="m25 0 23 13v27L25 54 2 40V13Z"/>
+            <path class="tile-detail" d="M13 24c4-4 8 4 12 0s8-4 12 0m-24 8c4-4 8 4 12 0s8-4 12 0"/>
+          </g>
+          <g transform="translate(92 42) rotate(11 25 27)">
+            <path class="board-tile tile-clay" d="m25 0 23 13v27L25 54 2 40V13Z"/>
+            <path class="tile-detail" d="M14 23h22v14H14Zm0 7h22m-11-7v7m-5 0v7m11-7v7"/>
+          </g>
+          <circle class="board-point" cx="12" cy="38" r="2.5"/>
+          <circle class="board-point" cx="143" cy="18" r="3"/>
+          <circle class="board-point" cx="66" cy="89" r="2"/>
+        </svg>
+        <h1 id="headline" tabindex="-1">Hex<span>Rank</span></h1>
+        <div class="player-lookup">
+          <form id="player-search" class="search-form" role="search">
+            <label class="sr-only" for="search-input">Search by player name</label>
+            <input id="search-input" type="search" placeholder="Search a player name" autocomplete="off" spellcheck="false"
+              role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="player-suggestions">
+            <button type="submit" aria-label="Search">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="10.75" cy="10.75" r="5.75"/><path d="m15 15 4.75 4.75"/></svg>
+            </button>
+          </form>
+          <ul id="player-suggestions" class="player-suggestions" role="listbox" aria-label="Matching players" hidden></ul>
+        </div>
+      </div>
+    </section>
+    <div id="view"></div>
+  </main>
+</body>
+</html>
