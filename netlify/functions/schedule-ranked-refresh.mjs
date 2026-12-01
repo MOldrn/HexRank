@@ -1,4 +1,4 @@
-export const config = { schedule: "*/15 * * * *" };
+export const config = { schedule: "*/20 * * * *" };
 
 const dispatchUrl = "https://api.github.com/repos/MOldrn/HexRank/actions/workflows/collect-ranked.yml/dispatches";
 

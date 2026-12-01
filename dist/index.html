@@ -3,12 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Look up ranked Classic 4 Player and 1v1 players in HexRank’s Colonist leaderboard snapshots.">
+  <meta name="description" content="Look up Colonist.io players, check 4-player and 1v1 rankings, and explore recent match results, win rates, and rating trends.">
+  <meta property="og:site_name" content="HexRank">
   <meta name="theme-color" content="#191919">
   <title>HexRank</title>
   <base href="./">
   <script>if (location.protocol !== "file:") document.querySelector("base").href = "/";</script>
-  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="./favicon.png" type="image/png" sizes="64x64">
+  <script type="application/ld+json">
+    {"@context":"https://schema.org","@type":"WebSite","name":"HexRank","url":"https://hexrank.org/"}
+  </script>
   <script src="./theme.js"></script>
   <link rel="stylesheet" href="./style.css">
   <script defer src="./leaderboard-snapshot.js"></script>
