@@ -5,12 +5,16 @@ import { runInNewContext } from "node:vm";
 import { playerHistoryKey, recentKey, snapshotKey, storeName, validPlayerId } from "../netlify/hexrank-store.mjs";
 import { recentFinishes } from "./recent-finishes.mjs";
 
-const sourcePath = process.argv[2];
-const upload = process.argv[3] === "--upload";
-if (!sourcePath || process.argv.length > 4 || (process.argv[3] && !upload)) {
-  throw new Error("Usage: node scripts/seed-netlify.mjs <trusted snapshot folder> [--upload]");
+const [sourcePath, ...options] = process.argv.slice(2);
+const upload = options.includes("--upload");
+const trackedOnly = options.includes("--tracked-only");
+if (!sourcePath || options.some(option => !["--upload", "--tracked-only"].includes(option))) {
+  throw new Error("Usage: node scripts/seed-netlify.mjs <trusted snapshot folder> [--upload] [--tracked-only]");
 }
 
+const trackedList = await readFile(new URL("../dist/tracked-players.js", import.meta.url), "utf8");
+const trackedNames = runInNewContext(trackedList + "\n;trackedPlayerNames", {}, { timeout: 5000 });
+const trackedIds = new Set(trackedNames.map(name => name.toLowerCase()));
 const snapshotScript = await readFile(resolve(sourcePath, snapshotKey), "utf8");
 const { snapshot, ratings } = runInNewContext(
   snapshotScript + "\n;({ snapshot: colonistSnapshot, ratings: colonistRatingHistory })", {}, { timeout: 5000 }
@@ -24,11 +28,17 @@ if (!Array.isArray(snapshot.flags) || !Array.isArray(ratings) || !boards.every(b
   throw new Error("The snapshot must have valid standings for both ranked modes and rating history.");
 }
 
-const rankedIds = new Set(boards.flatMap(board => board.players.map(player => player.name.toLowerCase())));
+const ids = trackedOnly ? trackedIds : new Set([
+  ...trackedIds, ...boards.flatMap(board => board.players.map(player => player.name.toLowerCase()))
+]);
 const histories = Object.entries(players).filter(([id, games]) =>
-  rankedIds.has(id) && validPlayerId(id) && Array.isArray(games) && games.length > 0
+  ids.has(id) && validPlayerId(id) && Array.isArray(games) && games.length > 0
 );
-if (!histories.length) throw new Error("The snapshot has no match histories for ranked players.");
+if (!histories.length) throw new Error("The snapshot has no match histories for the selected players.");
+if (trackedOnly && histories.length !== trackedIds.size) {
+  const found = new Set(histories.map(([id]) => id));
+  throw new Error(`Missing saved histories for ${trackedNames.filter(name => !found.has(name.toLowerCase())).join(", ")}.`);
+}
 
 const finishes = recentFinishes(Object.fromEntries(histories));
 console.log(`4P: ${boards[0].players.length} players. 1v1: ${boards[1].players.length} players. Histories: ${histories.length} profiles.`);
@@ -39,7 +49,7 @@ if (upload) {
 
   const store = getStore(storeName, { siteID, token });
   const observedAt = Math.min(...boards.map(board => Date.parse(board.collectedAt)));
-  const existing = await store.getMetadata(snapshotKey, { consistency: "strong" });
+  const existing = trackedOnly ? null : await store.getMetadata(snapshotKey, { consistency: "strong" });
   if (existing?.metadata?.observedAt > observedAt) {
     throw new Error("Netlify already has newer standings. Use a newer local snapshot.");
   }
@@ -49,13 +59,15 @@ if (upload) {
       store.setJSON(playerHistoryKey(id), games, { onlyIfNew: true })));
     if ((start + 8) % 400 === 0) console.log(`Processed ${start + 8} profiles.`);
   }
-  await store.setJSON(recentKey, finishes, { onlyIfNew: true });
+  if (!trackedOnly) {
+    await store.setJSON(recentKey, finishes, { onlyIfNew: true });
 
-  const write = await store.set(snapshotKey,
-    `const colonistSnapshot = ${JSON.stringify(snapshot)};\nconst colonistRatingHistory = ${JSON.stringify(ratings)};\n`, {
-      metadata: { observedAt }, ...(existing ? { onlyIfMatch: existing.etag } : { onlyIfNew: true })
-    });
-  if (!write.modified) throw new Error("The Netlify snapshot changed during the upload. Check the latest version before retrying.");
+    const write = await store.set(snapshotKey,
+      `const colonistSnapshot = ${JSON.stringify(snapshot)};\nconst colonistRatingHistory = ${JSON.stringify(ratings)};\n`, {
+        metadata: { observedAt }, ...(existing ? { onlyIfMatch: existing.etag } : { onlyIfNew: true })
+      });
+    if (!write.modified) throw new Error("The Netlify snapshot changed during the upload. Check the latest version before retrying.");
+  }
   console.log("Published the ranked data to Netlify Blobs.");
 } else {
   console.log("Local check complete. Pass --upload to send this dataset to Netlify.");

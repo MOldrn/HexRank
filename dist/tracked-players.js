@@ -1,1 +1,1 @@
-const trackedPlayerNames = [];
+const trackedPlayerNames = ["Moldrn", "Gingii"];

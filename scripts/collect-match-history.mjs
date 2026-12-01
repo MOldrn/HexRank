@@ -225,12 +225,16 @@ function needsHistory(name) {
 }
 
 async function collectPending() {
-  const boards = trackedOnly ? [{ direct: true, players: trackedNames.map(name => ({ name })) }]
-    : (requestedMode ? [requestedMode] : modes).map(mode => snapshot.boards[mode]);
+  const boards = trackedOnly ? [] : (requestedMode ? [requestedMode] : modes).map(mode => snapshot.boards[mode]);
   if (backfill && !requestedMode) {
     const coverage = board => board.players.filter(({ name }) =>
       (matchesByPlayer.get(name.toLowerCase()) ?? previous[name.toLowerCase()])?.length).length;
     boards.sort((a, b) => coverage(a) - coverage(b));
+  }
+  if (trackedOnly || !requestedMode) {
+    const boardedIds = new Set(boards.flatMap(board => board.players.map(player => player.name.toLowerCase())));
+    const extraPlayers = trackedNames.filter(name => !boardedIds.has(name.toLowerCase())).map(name => ({ name }));
+    if (extraPlayers.length) boards.unshift({ direct: true, players: extraPlayers });
   }
   const selected = ({ name }) => !requestedPlayer || name.toLowerCase() === requestedPlayer;
   if (requestedPlayer && !boards.some(board => board.players.some(selected))) {
@@ -244,7 +248,7 @@ async function collectPending() {
   try {
     const page = await browser.newPage({
       locale: "en-US", timezoneId: "UTC",
-      ...(trackedOnly ? { viewport: { width: 1440, height: 1200 } } : {})
+      ...(boards.some(board => board.direct) ? { viewport: { width: 1440, height: 1200 } } : {})
     });
     page.on("response", response => {
       if (new URL(response.url()).origin !== "https://colonist.io" || response.status() !== 429) return;
