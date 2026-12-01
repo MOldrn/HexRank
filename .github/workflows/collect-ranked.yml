@@ -2,7 +2,7 @@ name: Refresh ranked data
 
 on:
   schedule:
-    - cron: "17 * * * *"
+    - cron: "49 * * * *"
   workflow_dispatch:
 
 permissions:
