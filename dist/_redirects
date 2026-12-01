@@ -1,0 +1,5 @@
+/player/*       /index.html  200
+/leaderboard    /index.html  200
+/leaderboard/*  /index.html  200
+/search         /index.html  200
+/match/*        /index.html  200

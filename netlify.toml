@@ -3,28 +3,3 @@
 
 [functions]
   directory = "netlify/functions"
-
-[[redirects]]
-  from = "/player/*"
-  to = "/index.html"
-  status = 200
-
-[[redirects]]
-  from = "/leaderboard"
-  to = "/index.html"
-  status = 200
-
-[[redirects]]
-  from = "/leaderboard/*"
-  to = "/index.html"
-  status = 200
-
-[[redirects]]
-  from = "/search"
-  to = "/index.html"
-  status = 200
-
-[[redirects]]
-  from = "/match/*"
-  to = "/index.html"
-  status = 200
