@@ -18,6 +18,8 @@ const cooldownPath = new URL(".capture-leaderboard-cooldown.json", outputDirecto
 const historyCooldownPath = new URL(".capture-history-cooldown.json", outputDirectory);
 let resumeAt = 0;
 
+class DuplicatePlayerError extends Error {}
+
 function requireSourceAvailable() {
   if (resumeAt > Date.now()) throw new Error(`Colonist rate limit. Next attempt after ${new Date(resumeAt).toISOString()}.`);
 }
@@ -90,20 +92,31 @@ async function capture(mode, source, page) {
       return;
     }
   }
-  const response = await page.goto(source, { waitUntil: "domcontentloaded", timeout: 30000 });
-  if (!response?.ok()) throw new Error(`${mode}: source HTTP status ${response?.status() ?? "unknown"}`);
-  const expectedPath = new URL(source).pathname.replace(/\/$/, "");
-  const actualUrl = new URL(page.url());
-  const actualPath = actualUrl.pathname.replace(/\/$/, "");
-  const defaultAlias = mode === "classic4p" && actualPath === "/leaderboards";
-  if (actualUrl.origin !== new URL(source).origin || (actualPath !== expectedPath && !defaultAlias)) {
-    throw new Error(`${mode}: source redirected to ${page.url()}`);
+  let rows;
+  for (let attempt = 0; ; attempt++) {
+    requireSourceAvailable();
+    const response = await page.goto(source, { waitUntil: "domcontentloaded", timeout: 30000 });
+    if (!response?.ok()) throw new Error(`${mode}: source HTTP status ${response?.status() ?? "unknown"}`);
+    const expectedPath = new URL(source).pathname.replace(/\/$/, "");
+    const actualUrl = new URL(page.url());
+    const actualPath = actualUrl.pathname.replace(/\/$/, "");
+    const defaultAlias = mode === "classic4p" && actualPath === "/leaderboards";
+    if (actualUrl.origin !== new URL(source).origin || (actualPath !== expectedPath && !defaultAlias)) {
+      throw new Error(`${mode}: source redirected to ${page.url()}`);
+    }
+    rows = await collectRows(page, limit);
+    requireSourceAvailable();
+    const required = hourly ? limit : minimum;
+    if (rows.length < required) throw new Error(`${mode}: only ${rows.length} of ${required} required ranks found`);
+    try {
+      validateRows(mode, rows);
+      break;
+    } catch (error) {
+      if (!(error instanceof DuplicatePlayerError) || attempt > 0) throw error;
+      console.warn(`${mode}: retrying from the top after a duplicate player appeared at different ranks.`);
+      await page.waitForTimeout(3000);
+    }
   }
-  const rows = await collectRows(page, limit);
-  requireSourceAvailable();
-  const required = hourly ? limit : minimum;
-  if (rows.length < required) throw new Error(`${mode}: only ${rows.length} of ${required} required ranks found`);
-  validateRows(mode, rows);
   const capture = { source, collectedAt: new Date().toISOString(), rows };
   console.log(`${mode}: captured ${rows.length} public rows.`);
   if (hourly) return capture;
@@ -139,7 +152,7 @@ function validateRows(mode, rows) {
   if (rows.length < minimum || rows.length > limit) throw new Error(`${mode}: unexpected capture size`);
   const players = rows.map(parseRow);
   if (new Set(players.map(player => player.name.toLowerCase())).size !== players.length) {
-    throw new Error(`${mode}: duplicate player names`);
+    throw new DuplicatePlayerError(`${mode}: duplicate player names`);
   }
   return players;
 }
