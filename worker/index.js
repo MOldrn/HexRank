@@ -136,7 +136,8 @@ export default {
       return writeRecentFinishes(request, env.BUCKET);
     }
     if (!["GET", "HEAD"].includes(request.method)) return new Response(null, { status: 405 });
-    const path = pathname === "/" ? "/index.html" : pathname;
+    const appRoute = /^(?:\/(?:leaderboard(?:\/.*)?|search\/?|(?:player|match)\/.+)|\/)$/;
+    const path = appRoute.test(pathname) ? "/index.html" : pathname;
     if (path === `/${recentFinishesKey}`) {
       const saved = await env.BUCKET?.get(recentFinishesKey);
       if (saved) return new Response(request.method === "HEAD" ? null : saved.body, {

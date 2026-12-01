@@ -2,10 +2,10 @@
   const preferenceKey = "hexrank-theme";
   const root = document.documentElement;
   const themeColor = document.querySelector('meta[name="theme-color"]');
-  let dark = false;
+  let dark = true;
 
   try {
-    dark = localStorage.getItem(preferenceKey) === "dark";
+    dark = localStorage.getItem(preferenceKey) !== "light";
   } catch {
     // Theme changes still work for the current page when browser storage is unavailable.
   }

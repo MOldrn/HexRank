@@ -11,6 +11,9 @@ let activeSuggestion = -1;
 const leaderboardPageSize = 100;
 const matchBatchSize = 20;
 const modeKeys = Object.keys(modes);
+const localFile = location.protocol === "file:";
+const modePaths = { classic4p: "4p", classic1v1: "1v1" };
+const pathModes = new Map(Object.entries(modePaths).map(([mode, path]) => [path, mode]));
 const finishes = ["", "1st", "2nd", "3rd", "4th"];
 const rankFormat = new Intl.NumberFormat("en");
 const rank = value => rankFormat.format(value);
@@ -28,28 +31,90 @@ function escapeText(value) {
   return span.innerHTML;
 }
 
-function routeUrl(path, options = {}) {
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(options)) {
-    if (value) params.set(key, value);
-  }
-  return `#${path}${params.size ? `?${params}` : ""}`;
+function appUrl(path) {
+  return localFile ? `#${path}` : path;
 }
 
 function href(url) {
   return url.replaceAll("&", "&amp;");
 }
 
-function profileLink(id, mode, queue, page) {
-  return routeUrl(`player/${encodeURIComponent(id)}`, { mode: !liveBoards && mode === defaultMode ? "" : mode, queue, page: page > 1 ? page : "" });
+function defaultProfileMode(id) {
+  return liveBoards ? modeKeys.find(key => leagues[key].byPlayer.has(id)) ?? defaultMode : defaultMode;
+}
+
+function defaultMatchFilter(mode) {
+  return liveBoards && mode === "classic1v1" ? mode : "all";
+}
+
+function matchFilter(value) {
+  if (value === "all") return value;
+  if (modeKeys.includes(value)) return value;
+  if (value === "4") return defaultMode;
+  if (value === "2") return "classic1v1";
+  return pathModes.get(value);
+}
+
+function profileLink(id, mode = defaultProfileMode(id), queue) {
+  const path = `/player/${encodeURIComponent(id)}`;
+  const modePath = modePaths[mode] && mode !== defaultProfileMode(id) ? `/${modePaths[mode]}` : "";
+  const filter = matchFilter(queue);
+  const filterPath = filter && filter !== defaultMatchFilter(mode) ? `/matches/${modePaths[filter] ?? filter}` : "";
+  return appUrl(path + modePath + filterPath);
 }
 
 function leaderboardLink(mode, page, country) {
-  return routeUrl("leaderboard", {
-    mode: mode === defaultMode ? "" : mode,
-    country,
-    page: page > 1 ? page : ""
-  });
+  const modePath = modePaths[mode] && mode !== defaultMode ? `/${modePaths[mode]}` : "";
+  const countryPath = /^[A-Z]{2}$/i.test(country ?? "") ? `/country/${country.toLowerCase()}` : "";
+  const pagePath = page > 1 ? `/page/${page}` : "";
+  return appUrl("/leaderboard" + modePath + countryPath + pagePath);
+}
+
+function searchLink(query) {
+  return appUrl("/search?" + new URLSearchParams({ q: query }));
+}
+
+function readRoute(path, query) {
+  const [route = "", ...parts] = path.split("/").filter(Boolean).map(safeDecode);
+  const id = route === "player" || route === "match" ? parts.shift()?.toLowerCase() ?? "" : "";
+  const params = new URLSearchParams(query);
+  if (route === "leaderboard" || route === "player") {
+    const mode = pathModes.get(parts[0]);
+    if (mode) {
+      params.set("mode", mode);
+      parts.shift();
+    }
+    for (let index = 0; index + 1 < parts.length; index += 2) {
+      const [key, value] = parts.slice(index, index + 2);
+      if (route === "leaderboard" && (key === "country" || key === "page")) params.set(key, value);
+      if (route === "player" && key === "matches") params.set("queue", value);
+    }
+  }
+  return { route, id, params };
+}
+
+function readFragment(fragment) {
+  const [path, query] = fragment.split(/\?(.*)/s, 2);
+  return readRoute(path, query);
+}
+
+function currentRoute() {
+  const fragment = location.hash.slice(1);
+  const legacy = /^(?:\/?(?:home|leaderboard|player|search|match)(?:[/?]|$)|\/$)/.test(fragment);
+  if (localFile || (legacy && ["/", "/index.html"].includes(location.pathname))) {
+    const state = readFragment(legacy ? fragment : "");
+    if (!localFile) {
+      const { route, id, params } = state;
+      const url = route === "search" || (route === "leaderboard" && params.has("q")) ? searchLink(params.get("q") ?? "")
+        : route === "player" ? profileLink(id, selectedMode(params, "mode", defaultProfileMode(id)), params.get("queue"))
+        : route === "leaderboard" ? leaderboardLink(selectedMode(params, "mode", defaultMode), currentPage(params.get("page"), Infinity), params.get("country"))
+        : route === "match" ? `/match/${encodeURIComponent(id)}${params.size ? `?${params}` : ""}`
+        : "/";
+      history.replaceState(null, "", url);
+    }
+    return state;
+  }
+  return readRoute(location.pathname === "/index.html" ? "/" : location.pathname, location.search);
 }
 
 function selectedMode(params, key, fallback) {
@@ -150,14 +215,14 @@ function recentResults(games, mode) {
   return games.filter(game => game.seats === seats).slice(0, 5).map(game => game.place);
 }
 
-function showLeaderboardFinishes(table, mode) {
+function showLeaderboardFinishes(leaderboard, mode) {
   recentFinishesRequest ??= loadRecentFinishes().catch(() => {
     recentFinishesRequest = null;
     return null;
   });
   recentFinishesRequest.then(data => {
-    if (!table.isConnected) return;
-    for (const cell of table.querySelectorAll("[data-recent-player]")) {
+    if (!leaderboard.isConnected) return;
+    for (const cell of leaderboard.querySelectorAll("[data-recent-player]")) {
       const id = safeDecode(cell.dataset.recentPlayer);
       const games = loadedPublicHistories.get(id);
       const saved = data && Object.hasOwn(data, id) ? data[id]?.[mode] : undefined;
@@ -165,6 +230,30 @@ function showLeaderboardFinishes(table, mode) {
       if (places?.length) cell.innerHTML = places.map(place => finish({ place }, mode)).join("");
     }
   });
+}
+
+function leaderboardFinishes(player, mode) {
+  const results = liveBoards ? '<span class="muted" title="Recent results unavailable">—</span>'
+    : player.recent.map(result => finish(result, mode)).join("");
+  return `<div class="finishes"${liveBoards ? ` data-recent-player="${encodeURIComponent(player.id)}"` : ""}>${results}</div>`;
+}
+
+function leaderboardPodium(players, mode) {
+  if (!players.length) return "";
+  return `<ol class="leaderboard-podium" aria-label="Top three players">${players.map((player, index) => {
+    const place = index + 1;
+    return `<li class="podium-place podium-place-${place}">
+      <span class="podium-position">${finishes[place]}</span>
+      ${playerLink(player, mode)}
+      ${division(player)}
+      <dl class="podium-stats">
+        <div><dt>Rating</dt><dd>${rank(player.rating)}</dd></div>
+        <div><dt>Win rate</dt><dd>${percent(player.winRate)}</dd></div>
+        <div class="podium-games"><dt>Games</dt><dd>${rank(player.games)}</dd></div>
+      </dl>
+      <div class="podium-form"><span>Last 5</span>${leaderboardFinishes(player, mode)}</div>
+    </li>`;
+  }).join("")}</ol>`;
 }
 
 function leaderboard(params) {
@@ -176,6 +265,8 @@ function leaderboard(params) {
   const page = currentPage(params.get("page"), totalPages);
   const start = (page - 1) * leaderboardPageSize;
   const rows = results.slice(start, start + leaderboardPageSize);
+  const podium = page === 1 ? rows.slice(0, 3) : [];
+  const tableRows = rows.slice(podium.length);
   const pageLink = next => leaderboardLink(mode, next, country);
   view.innerHTML = `
     <section aria-labelledby="view-heading">
@@ -197,7 +288,8 @@ function leaderboard(params) {
           ${controls("mode", "Leaderboard mode", modeOptions, mode, value => leaderboardLink(value, 1, country))}
         </div>
       </div>
-      ${rows.length ? `<div class="panel">
+      ${leaderboardPodium(podium, mode)}
+      ${tableRows.length ? `<div class="panel">
         <div class="table-scroll">
           <table class="leaderboard">
             <thead><tr>
@@ -205,28 +297,25 @@ function leaderboard(params) {
               <th scope="col" class="numeric">Rating</th><th scope="col" class="numeric">Win rate</th>
               <th scope="col" class="numeric">Games</th><th scope="col">Last 5</th>
             </tr></thead>
-            <tbody>${rows.map((player, index) => {
-              const position = country ? start + index + 1 : player.rank;
+            <tbody>${tableRows.map((player, index) => {
+              const position = country ? start + podium.length + index + 1 : player.rank;
               return `
               <tr>
-                <td class="position ${position <= 3 ? "top" : ""}">#${position}</td>
+                <td class="position">#${position}</td>
                 <td>${playerLink(player, mode)}</td>
                 <td>${division(player)}</td>
                 <td class="numeric rating">${rank(player.rating)}</td>
                 <td class="numeric winrate">${percent(player.winRate)}</td>
                 <td class="numeric muted">${player.games}</td>
-                <td><div class="finishes"${liveBoards ? ` data-recent-player="${encodeURIComponent(player.id)}"` : ""}>${liveBoards
-                  ? '<span class="muted" title="Recent results unavailable">—</span>'
-                  : player.recent.map(result => finish(result, mode)).join("")}</div></td>
+                <td>${leaderboardFinishes(player, mode)}</td>
               </tr>`;
             }).join("")}</tbody>
           </table>
         </div>
         ${tableFooter(start, rows.length, results.length, page, totalPages, pageLink)}
-      </div>` : '<div class="panel empty"><p>No players from this country in the current standings for this mode.</p></div>'}
+      </div>` : rows.length ? "" : '<div class="panel empty"><p>No players from this country in the current standings for this mode.</p></div>'}
     </section>`;
-  const table = view.querySelector(".leaderboard");
-  if (liveBoards && table) showLeaderboardFinishes(table, mode);
+  if (liveBoards && rows.length) showLeaderboardFinishes(view.firstElementChild, mode);
 }
 
 function searchResults(params) {
@@ -602,15 +691,13 @@ function publicMatchCard(game, player) {
 function publicMatchHistory(player, mode, params) {
   const games = (loadedPublicHistories.get(player.id) ?? [])
     .map((game, index) => ({ ...game, index, playedAt: new Date(game.playedAt) }));
-  const options = [["all", "All"], ["4", "4P"], ["2", "1v1"]];
-  const defaultFormat = mode === "classic1v1" ? "2" : "all";
-  const requested = params.get("queue");
-  const filter = options.some(([value]) => value === requested) ? requested : defaultFormat;
-  const rows = filter === "all" ? games : games.filter(game => game.seats === Number(filter));
+  const options = [["all", "All"], ...modeOptions];
+  const filter = matchFilter(params.get("queue")) ?? defaultMatchFilter(mode);
+  const rows = filter === "all" ? games : games.filter(game => game.seats === (filter === defaultMode ? 4 : 2));
   const history = document.createElement("section");
   history.className = "match-feed public-match-feed";
   history.setAttribute("aria-label", "Match history");
-  history.innerHTML = games.length ? `${controls("filter", "Match format", options, filter, next => profileLink(player.id, mode, next === defaultFormat ? "" : next))}
+  history.innerHTML = games.length ? `${controls("filter", "Match format", options, filter, next => profileLink(player.id, mode, next))}
     ${rows.length ? "" : '<p class="empty">No games in this format in the captured history.</p>'}`
     : '<section class="panel empty"><h2>Match history</h2><p>No public games have been collected for this player.</p></section>';
   if (rows.length) appendMatchHistory(history, rows, game => publicMatchCard(game, player));
@@ -618,8 +705,7 @@ function publicMatchHistory(player, mode, params) {
 }
 
 function snapshotPlayerProfile(player, params) {
-  const fallback = modeKeys.find(key => leagues[key].byPlayer.has(player.id)) ?? defaultMode;
-  const mode = selectedMode(params, "mode", fallback);
+  const mode = selectedMode(params, "mode", defaultProfileMode(player.id));
   const stats = leagues[mode].byPlayer.get(player.id);
   const historyLoaded = loadedPublicHistories.has(player.id);
   view.innerHTML = `
@@ -651,10 +737,10 @@ function snapshotPlayerProfile(player, params) {
 function playerProfile(player, params) {
   if (liveBoards) return snapshotPlayerProfile(player, params);
   const mode = selectedMode(params, "mode", defaultMode);
-  const queue = selectedMode(params, "queue", "");
+  const queue = matchFilter(params.get("queue")) ?? "all";
   const stats = leagues[mode].byPlayer.get(player.id);
   const ratingGames = stats.matches.slice(-20);
-  const results = (queue ? leagues[queue].byPlayer.get(player.id).matches.slice()
+  const results = (queue !== "all" ? leagues[queue].byPlayer.get(player.id).matches.slice()
     : modeKeys.flatMap(key => leagues[key].byPlayer.get(player.id).matches))
     .sort((a, b) => b.playedAt - a.playedAt);
   view.innerHTML = `
@@ -668,7 +754,7 @@ function playerProfile(player, params) {
         ${mode === defaultMode ? finishDistribution(stats) : ""}
       </aside>
       <section class="match-feed" aria-label="Match history">
-        ${controls("filter", "Match mode filter", [["", "All"], ...modeOptions], queue, next => profileLink(player.id, mode, next))}
+        ${controls("filter", "Match mode filter", [["all", "All"], ...modeOptions], queue, next => profileLink(player.id, mode, next))}
       </section>
     </div>`;
   appendMatchHistory(view.querySelector(".match-feed"), results);
@@ -695,12 +781,12 @@ function standingsTable(results, renderPlayer, renderResult) {
 
 function matchDetails(match, params) {
   const back = params.get("back") || "";
-  const [path, query] = back.slice(1).split("?");
-  const backId = path.startsWith("player/") ? path.slice(7) : params.get("player");
+  const backRoute = readFragment(back.replace(/^#/, ""));
+  const backId = backRoute.route === "player" ? backRoute.id : params.get("player");
   const player = playersById.get(backId);
-  const backParams = back ? new URLSearchParams(query) : params;
-  const playerBack = player && profileLink(player.id, selectedMode(backParams, "mode", back ? defaultMode : match.mode),
-    selectedMode(backParams, "queue", ""), Number.parseInt(backParams.get("page"), 10));
+  const backParams = back ? backRoute.params : params;
+  const playerBack = player && profileLink(player.id, selectedMode(backParams, "mode", back ? defaultProfileMode(player.id) : match.mode),
+    backParams.get("queue"));
   view.innerHTML = `
     <a class="back" href="${href(playerBack || leaderboardLink(match.mode, 1))}">${player ? `${player.name}’s profile` : "Leaderboard"}</a>
     <div class="section-head"><div><h1 id="view-heading" tabindex="-1">Match results</h1>
@@ -711,10 +797,7 @@ function matchDetails(match, params) {
 function render(moveFocus = false) {
   closeSuggestions();
   const previousControl = document.activeElement?.closest(".segmented") ? document.activeElement.id : "";
-  const [path, query] = location.hash.slice(1).split("?");
-  const [route = "", rawId] = path.split("/");
-  const id = safeDecode(rawId || "").toLowerCase();
-  const params = new URLSearchParams(query);
+  const { route, id, params } = currentRoute();
   const home = !route || route === "home";
   const searching = route === "search" || (route === "leaderboard" && params.has("q"));
   const compactLookup = !home && !searching;
@@ -733,7 +816,7 @@ function render(moveFocus = false) {
   else if (route === "leaderboard") leaderboard(params);
   else if (route === "player" && playersById.has(id)) playerProfile(playersById.get(id), params);
   else if (route === "match" && matches.has(id)) matchDetails(matches.get(id), params);
-  else view.innerHTML = '<div class="panel empty"><h1 id="view-heading" tabindex="-1">Page not found</h1><p>That player or match may be outside the demo dataset.</p><a class="page-link" href="#home">Search players</a></div>';
+  else view.innerHTML = `<div class="panel empty"><h1 id="view-heading" tabindex="-1">Page not found</h1><p>That player or match may be outside the demo dataset.</p><a class="page-link" href="${appUrl("/")}">Search players</a></div>`;
 
   const heading = document.getElementById(home ? "headline" : "view-heading");
   if (!moveFocus) return;
@@ -751,6 +834,27 @@ function setCurrentPage(id, current) {
   else nav.removeAttribute("aria-current");
 }
 
+function navigate(url) {
+  if (localFile && location.hash !== url) {
+    location.hash = url;
+    return;
+  }
+  if (!localFile && `${location.pathname}${location.search}${location.hash}` !== url) history.pushState(null, "", url);
+  render(true);
+}
+
+if (localFile) {
+  document.getElementById("brand-home").href = appUrl("/");
+  document.getElementById("nav-board").href = appUrl("/leaderboard");
+}
+document.addEventListener("click", event => {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || localFile) return;
+  const link = event.target.closest("a[href]");
+  const url = link?.getAttribute("href");
+  if (!url?.startsWith("/") || url.startsWith("//") || link.target || link.hasAttribute("download")) return;
+  event.preventDefault();
+  navigate(url);
+});
 document.querySelector(".skip").addEventListener("click", event => {
   event.preventDefault();
   document.querySelector("#main").focus();
@@ -765,7 +869,7 @@ view.addEventListener("click", event => {
 });
 view.addEventListener("change", event => {
   const select = event.target;
-  if (select.id === "leaderboard-country") location.hash = leaderboardLink(select.dataset.mode, 1, select.value);
+  if (select.id === "leaderboard-country") navigate(leaderboardLink(select.dataset.mode, 1, select.value));
 });
 search.addEventListener("input", updateSuggestions);
 search.addEventListener("focus", updateSuggestions);
@@ -778,16 +882,14 @@ suggestionsList.addEventListener("pointerdown", event => {
 });
 suggestionsList.addEventListener("click", event => {
   const option = event.target.closest("[data-player]");
-  if (option) location.hash = profileLink(safeDecode(option.dataset.player));
+  if (option) navigate(profileLink(safeDecode(option.dataset.player)));
 });
 searchForm.addEventListener("submit", event => {
   event.preventDefault();
   const query = search.value.trim();
   if (!query) return;
   const player = suggestedPlayers[activeSuggestion] || playersById.get(query.toLowerCase());
-  const url = player ? profileLink(player.id) : routeUrl("search", { q: query });
-  if (location.hash === url) render(true);
-  else location.hash = url;
+  navigate(player ? profileLink(player.id) : searchLink(query));
 });
-window.addEventListener("hashchange", () => render(true));
+window.addEventListener(localFile ? "hashchange" : "popstate", () => render(true));
 render();

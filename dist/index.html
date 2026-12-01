@@ -1,11 +1,13 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Look up ranked Classic 4 Player and 1v1 players in HexRank’s Colonist leaderboard snapshots.">
-  <meta name="theme-color" content="#eae1d2">
+  <meta name="theme-color" content="#191919">
   <title>HexRank</title>
+  <base href="./">
+  <script>if (location.protocol !== "file:") document.querySelector("base").href = "/";</script>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <script src="./theme.js"></script>
   <link rel="stylesheet" href="./style.css">
@@ -18,9 +20,9 @@
   <a class="skip" href="#main">Skip to content</a>
   <header class="site-header">
     <div class="container header-inner">
-      <a class="brand" href="#home" id="brand-home" aria-label="HexRank home" aria-current="page"><span class="brand-icon" aria-hidden="true">⬢</span>Hex<span>Rank</span></a>
+      <a class="brand" href="/" id="brand-home" aria-label="HexRank home" aria-current="page"><span class="brand-icon" aria-hidden="true">⬢</span>Hex<span>Rank</span></a>
       <nav aria-label="Main navigation">
-        <a href="#leaderboard" id="nav-board">Leaderboard</a>
+        <a href="/leaderboard" id="nav-board">Leaderboard</a>
       </nav>
       <div class="header-lookup" hidden></div>
       <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Dark mode" title="Toggle dark mode" aria-pressed="false" hidden>
