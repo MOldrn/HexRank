@@ -1,10 +1,13 @@
 name: Refresh ranked data
+run-name: ${{ inputs.source == 'netlify' && 'Hourly refresh (Netlify)' || 'Manual ranked refresh' }}
 
 on:
-  schedule:
-    - cron: "0 0-23 * * *"
-      timezone: Europe/Zagreb
   workflow_dispatch:
+    inputs:
+      source:
+        description: What started the refresh
+        type: string
+        default: manual
 
 permissions:
   contents: read
