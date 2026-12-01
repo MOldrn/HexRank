@@ -1,4 +1,4 @@
-export const config = { schedule: "0 * * * *" };
+export const config = { schedule: "*/10 * * * *" };
 
 const dispatchUrl = "https://api.github.com/repos/MOldrn/HexRank/actions/workflows/collect-ranked.yml/dispatches";
 
@@ -20,6 +20,6 @@ export default async function scheduleRankedRefresh() {
   });
   if (!response.ok) throw new Error(`GitHub rejected the scheduled refresh (HTTP ${response.status}).`);
 
-  console.log("GitHub accepted the hourly ranked refresh.");
+  console.log("GitHub accepted the scheduled ranked refresh.");
   return new Response(null, { status: 204 });
 }

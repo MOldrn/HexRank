@@ -1,5 +1,5 @@
 name: Refresh ranked data
-run-name: ${{ inputs.source == 'netlify' && 'Hourly refresh (Netlify)' || 'Manual ranked refresh' }}
+run-name: ${{ inputs.source == 'netlify' && 'Scheduled refresh (Netlify)' || 'Manual ranked refresh' }}
 
 on:
   workflow_dispatch:
