@@ -2,7 +2,8 @@
   "name": "hexrank",
   "private": true,
   "scripts": {
-    "collect:leaderboards": "node scripts/collect-leaderboards.mjs"
+    "collect:leaderboards": "node scripts/collect-leaderboards.mjs",
+    "collect:local": "node scripts/collect-local.mjs"
   },
   "devDependencies": {
     "playwright": "1.65.1"

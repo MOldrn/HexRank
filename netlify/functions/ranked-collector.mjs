@@ -1,12 +1,13 @@
 import { getStore } from "@netlify/blobs";
 import { verify } from "node:crypto";
 import { collectorMessage } from "../collector-auth.mjs";
-import { playerHistoryKey, recentKey, snapshotKey, storeName, validPlayerId } from "../hexrank-store.mjs";
+import { playerHistoryKey, recentKey, snapshotKey, storeName, validBestSeasons, validPlayerId } from "../hexrank-store.mjs";
 
 export const config = { path: "/api/ranked-collector" };
 
 const stateKey = "collector/state.json";
 const modeSeats = { classic4p: 4, classic1v1: 2 };
+const supportedBoardSizes = new Set([1250, 2000]);
 const headers = { "Cache-Control": "no-store" };
 
 function isAuthorized(request, body) {
@@ -22,9 +23,11 @@ function isAuthorized(request, body) {
 function validStandings(snapshot, ratings) {
   return /^\d{4}-\d{2}-\d{2}$/.test(snapshot?.day ?? "") &&
     Array.isArray(snapshot.flags) && snapshot.flags.every(flag => /^[A-Z]{2}$/.test(flag)) &&
+    supportedBoardSizes.has(snapshot.boards?.classic4p?.players?.length) &&
     Object.keys(modeSeats).every(mode => {
       const board = snapshot.boards?.[mode];
-      return Number.isFinite(Date.parse(board?.collectedAt)) && board?.players?.length === 1250 &&
+      return Number.isFinite(Date.parse(board?.collectedAt)) && Array.isArray(board?.players) &&
+        board.players.length === snapshot.boards.classic4p.players.length &&
         board.players.every((player, index) => player?.rank === index + 1 &&
           typeof player.name === "string" && Number.isSafeInteger(player.rating) &&
           Number.isSafeInteger(player.games) && Number.isFinite(player.winRate) &&
@@ -58,16 +61,28 @@ function validGame(game) {
 async function saveHistories(store, { profiles }) {
   if (!Array.isArray(profiles) || profiles.length < 1 || profiles.length > 30 ||
       !profiles.every(profile => validPlayerId(profile?.id) && Array.isArray(profile.games) &&
-        profile.games.length >= 1 && profile.games.length <= 40 && profile.games.every(validGame))) return false;
-  const recent = (await store.get(recentKey, { type: "json", consistency: "strong" })) ?? {};
-  for (const { id, games } of profiles) {
+        profile.games.length <= 40 && profile.games.every(validGame) &&
+        (profile.bestSeasons === undefined ? profile.games.length > 0 : validBestSeasons(profile.bestSeasons)))) return false;
+  const withGames = profiles.filter(({ games }) => games.length);
+  const recent = withGames.length ? (await store.get(recentKey, { type: "json", consistency: "strong" })) ?? {} : null;
+  for (const { id, games } of withGames) {
     const newest = games.toSorted((first, second) => Date.parse(second.playedAt) - Date.parse(first.playedAt));
     Object.defineProperty(recent, id, { enumerable: true, configurable: true, writable: true,
       value: Object.fromEntries(Object.entries(modeSeats).map(([mode, seats]) =>
         [mode, newest.filter(game => game.seats === seats).slice(0, 5).map(game => game.place)])) });
   }
-  await Promise.all(profiles.map(({ id, games }) => store.setJSON(playerHistoryKey(id), games)));
-  await store.setJSON(recentKey, recent);
+  await Promise.all(profiles.map(async ({ id, games, bestSeasons }) => {
+    const key = playerHistoryKey(id);
+    if (!games.length) {
+      const previous = await store.getWithMetadata(key, { type: "json", consistency: "strong" });
+      await store.setJSON(key, previous?.data ?? [], { metadata: { ...previous?.metadata, bestSeasons } });
+      return;
+    }
+    const existing = bestSeasons === undefined ? await store.getMetadata(key, { consistency: "strong" }) : null;
+    const metadata = bestSeasons === undefined ? existing?.metadata : { bestSeasons };
+    await store.setJSON(key, games, { metadata });
+  }));
+  if (recent) await store.setJSON(recentKey, recent);
   return true;
 }
 

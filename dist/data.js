@@ -34,11 +34,13 @@ const roster = [
 
 const dateFormat = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", timeZone: "UTC" });
 const liveBoards = typeof colonistSnapshot === "undefined" ? null : colonistSnapshot.boards;
+const trackedRankings = liveBoards ? colonistSnapshot.tracked ?? {} : {};
+const trackedCountry = id => Object.values(trackedRankings[id]?.modes ?? {}).find(stats => stats.country)?.country ?? null;
 const knownFlags = new Set(liveBoards ? colonistSnapshot.flags : roster.map(([, country]) => country));
 const players = liveBoards ? [
   ...new Map(Object.values(liveBoards).flatMap(board => board.players.map((player, index) => {
     const id = player.name.toLowerCase();
-    return [id, { id, name: player.name, country: player.country, color: roster[index % roster.length][3] }];
+    return [id, { id, name: player.name, country: player.country ?? trackedCountry(id), color: roster[index % roster.length][3] }];
   }))).values()
 ] : roster.map(([name, country, , color]) => ({ id: name.toLowerCase(), name, country, color }));
 const playersById = new Map(players.map(player => [player.id, player]));
@@ -46,7 +48,7 @@ if (liveBoards && typeof trackedPlayerNames !== "undefined") {
   for (const [index, name] of trackedPlayerNames.entries()) {
     const id = name.toLowerCase();
     if (playersById.has(id)) continue;
-    const player = { id, name, country: null, color: roster[index % roster.length][3] };
+    const player = { id, name, country: trackedCountry(id), color: roster[index % roster.length][3] };
     players.push(player);
     playersById.set(id, player);
   }
@@ -116,19 +118,22 @@ function sampleLeague(modeKey) {
   return { rankings, byPlayer: new Map(rankings.map(player => [player.id, player])) };
 }
 
+function winTotals({ games, winRate }) {
+  // The published win percentage is rounded to one decimal place.
+  const minWins = Math.max(0, Math.ceil(games * (winRate - 0.05) / 100 - 1e-9));
+  const maxWins = Math.min(games, Math.ceil(games * (winRate + 0.05) / 100 - 1e-9) - 1);
+  const wins = minWins === maxWins ? minWins : null;
+  return { wins, losses: wins === null ? null : games - wins };
+}
+
 function snapshotLeague(board) {
   const countryRanks = new Map();
   const rankings = board.players.map(player => {
     const country = player.country;
     const countryRank = country && country !== "ZZ" ? (countryRanks.get(country) ?? 0) + 1 : null;
     if (countryRank !== null) countryRanks.set(country, countryRank);
-    // Resolve the win count only when a single integer fits the published one-decimal percentage.
-    const minWins = Math.max(0, Math.ceil(player.games * (player.winRate - 0.05) / 100 - 1e-9));
-    const maxWins = Math.min(player.games, Math.ceil(player.games * (player.winRate + 0.05) / 100 - 1e-9) - 1);
-    const wins = minWins === maxWins ? minWins : null;
     return {
-      ...playersById.get(player.name.toLowerCase()), ...player, countryRank, wins,
-      losses: wins === null ? null : player.games - wins
+      ...playersById.get(player.name.toLowerCase()), ...player, countryRank, ...winTotals(player)
     };
   });
   return { rankings, byPlayer: new Map(rankings.map(player => [player.id, player])) };
@@ -137,6 +142,14 @@ function snapshotLeague(board) {
 const leagues = Object.fromEntries(Object.keys(modes).map(key => [
   key, liveBoards ? snapshotLeague(liveBoards[key]) : sampleLeague(key)
 ]));
+function snapshotProfileStats(id, mode) {
+  const boardStats = leagues[mode].byPlayer.get(id);
+  const tracked = trackedRankings[id];
+  const stats = tracked?.modes[mode];
+  if (!Number.isFinite(stats?.rating) ||
+      (boardStats && Date.parse(liveBoards[mode].collectedAt) > Date.parse(tracked.collectedAt))) return boardStats;
+  return { ...stats, ...winTotals(stats) };
+}
 const regions = new Intl.DisplayNames(["en"], { type: "region" });
 const percent = value => `${value.toFixed(1)}%`;
 const formatDate = value => dateFormat.format(value);

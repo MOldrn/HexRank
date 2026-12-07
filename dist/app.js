@@ -19,6 +19,7 @@ const rankFormat = new Intl.NumberFormat("en");
 const rank = value => rankFormat.format(value);
 const signed = value => value > 0 ? `+${value}` : `${value}`;
 const snapshotDate = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Zagreb" });
+const snapshotDay = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Zagreb" });
 const rankArtwork = new Set(["diamond", "platinum", "gold", "silver"]);
 
 function safeDecode(value) {
@@ -40,7 +41,7 @@ function href(url) {
 }
 
 function defaultProfileMode(id) {
-  return liveBoards ? modeKeys.find(key => leagues[key].byPlayer.has(id)) ?? defaultMode : defaultMode;
+  return liveBoards ? modeKeys.find(key => snapshotProfileStats(id, key)) ?? defaultMode : defaultMode;
 }
 
 function defaultMatchFilter(mode) {
@@ -205,8 +206,8 @@ async function loadRecentFinishes() {
   } catch {
     // Older builds and file previews may only have the bundled match history.
   }
-  await loadPublicHistory();
-  return Object.fromEntries(Object.entries(colonistMatchHistory.players).map(([id, games]) =>
+  const { players } = await loadPublicHistory();
+  return Object.fromEntries(Object.entries(players).map(([id, games]) =>
     [id, Object.fromEntries(modeKeys.map(mode => [mode, recentResults(games, mode)]))]));
 }
 
@@ -393,6 +394,7 @@ function ratingChart(series, division, label, daily = false) {
   const low = Math.floor((Math.min(...ratings) - 5) / 25) * 25;
   const high = Math.ceil((Math.max(...ratings) + 5) / 25) * 25;
   const multiple = series.length > 1;
+  const showDots = daily || !multiple;
   const delta = latest.rating - first.rating;
   const points = series.map((point, index) => {
     const progress = daily ? (point.playedAt - first.playedAt) / Math.max(1, latest.playedAt - first.playedAt)
@@ -408,15 +410,25 @@ function ratingChart(series, division, label, daily = false) {
     </div>
     <div class="chart-body">
       <div class="chart-labels" aria-hidden="true"><span>${rank(high)}</span><span>${rank(low)}</span></div>
-      <svg viewBox="0 0 600 155" preserveAspectRatio="none" role="img" aria-label="${description}">
-        <defs><linearGradient id="chart-fill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#aab7ff" stop-opacity=".29"/><stop offset="1" stop-color="#aab7ff" stop-opacity="0"/></linearGradient></defs>
-        <path class="chart-grid" d="M0 15H600 M0 77.5H600 M0 140H600" vector-effect="non-scaling-stroke"/>
-        ${multiple ? `<polygon points="20,140 ${line} 580,140" fill="url(#chart-fill)"/>
-        <polyline class="chart-trend" points="${line}" fill="none" stroke-width="2.5" vector-effect="non-scaling-stroke"/>` : ""}
-        ${(daily || !multiple) ? points.map(({ x, y }, index) => `<ellipse class="chart-point" cx="${x}" cy="${y}" rx="${multiple ? 8 : 12}" ry="${multiple ? 2.5 : 4}">
-          <title>${formatDate(series[index].playedAt)} · ${rank(series[index].rating)}</title>
-        </ellipse>`).join("") : ""}
-      </svg>
+      <div class="chart-plot">
+        <svg viewBox="0 0 600 155" preserveAspectRatio="none" role="img" aria-label="${description}">
+          <defs><linearGradient id="chart-fill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#aab7ff" stop-opacity=".29"/><stop offset="1" stop-color="#aab7ff" stop-opacity="0"/></linearGradient></defs>
+          <path class="chart-grid" d="M0 15H600 M0 77.5H600 M0 140H600" vector-effect="non-scaling-stroke"/>
+          ${multiple ? `<polygon points="20,140 ${line} 580,140" fill="url(#chart-fill)"/>
+          <polyline class="chart-trend" points="${line}" fill="none" stroke-width="2.5" vector-effect="non-scaling-stroke"/>` : ""}
+          ${showDots ? points.map(({ x, y }) => `<ellipse class="chart-point" cx="${x}" cy="${y}" rx="${multiple ? 8 : 12}" ry="${multiple ? 2.5 : 4}"/>`).join("") : ""}
+        </svg>
+        ${showDots ? points.map(({ x, y }, index) => {
+          const { playedAt, rating } = series[index];
+          const date = formatDate(playedAt);
+          const elo = `${rank(rating)} Elo`;
+          const align = x < 150 ? "start" : x > 450 ? "end" : "center";
+          return `<span class="chart-point-target" tabindex="0" role="img" aria-label="${elo} on ${date}"
+            data-align="${align}" style="left: ${x / 6}%; top: ${100 * y / 155}%">
+            <span class="chart-tooltip" aria-hidden="true"><strong>${elo}</strong><span>${date}</span></span>
+          </span>`;
+        }).join("") : ""}
+      </div>
     </div>
     <div class="chart-dates${multiple ? "" : " chart-dates-single"}" aria-hidden="true"><span>${formatDate(first.playedAt)}</span>${multiple ? `<span>${formatDate(latest.playedAt)}</span>` : ""}</div>
   </section>`;
@@ -472,7 +484,18 @@ function finishDistribution(stats) {
   </section>`;
 }
 
-function profileSummary(stats, mode, link, emptyMessage = "") {
+function bestSeasonRow(best) {
+  if (!Number.isInteger(best?.season) || typeof best.label !== "string") return "";
+  const tier = best?.division?.toLowerCase();
+  const position = best.division === null && /^#[1-9]\d{0,8}$/.test(best.label);
+  if (!position && !rankArtwork.has(tier) && tier !== "bronze") return "";
+  return `<dl class="best-season">
+    <dt>Best season</dt>
+    <dd>${rankEmblem(best)}<strong class="${position ? "best-season-position" : `division ${tier}`}">${escapeText(best.label)}</strong><span>Season ${best.season}</span></dd>
+  </dl>`;
+}
+
+function profileSummary(stats, mode, link, emptyMessage = "", bestSeason = null) {
   return `<section class="panel ranked-summary">
     <div class="panel-head">
       <h2>Ranked</h2>
@@ -480,8 +503,8 @@ function profileSummary(stats, mode, link, emptyMessage = "") {
     </div>
     ${stats ? `<div class="rank-identity">
       ${rankEmblem(stats)}
-      <div><strong class="division ${stats.division?.toLowerCase() ?? ""}">${stats.division ?? "—"}</strong>
-      <span class="muted">Global rank #${rank(stats.rank)}</span>
+      <div><strong class="division ${stats.division?.toLowerCase() ?? ""}">${escapeText(stats.divisionLabel ?? stats.division ?? "—")}</strong>
+      ${Number.isInteger(stats.rank) ? `<span class="muted">Global rank #${rank(stats.rank)}</span>` : ""}
       ${stats.countryRank === null ? "" : `<span class="muted country-rank"><strong>#${rank(stats.countryRank)}</strong> in ${escapeText(regions.of(stats.country))}</span>`}
     </div>
     </div>
@@ -491,6 +514,7 @@ function profileSummary(stats, mode, link, emptyMessage = "") {
         : `${rank(stats.wins)} <span class="muted">/</span> ${rank(stats.losses)}`}</dd></div>
       <div><dt>Win rate</dt><dd>${percent(stats.winRate)}</dd></div>
     </dl>` : `<p class="empty">${emptyMessage}</p>`}
+    <div class="best-season-slot">${bestSeasonRow(bestSeason)}</div>
   </section>`;
 }
 
@@ -519,24 +543,51 @@ function matchCard(result) {
   </li>`;
 }
 
-function matchGroups(rows, renderCard = matchCard) {
+function matchDay(result) {
+  return result.playedAt.toISOString().slice(0, 10);
+}
+
+function matchGroups(rows, dailyRecords, renderCard = matchCard) {
   const byDate = new Map();
   for (const result of rows) {
-    const day = result.playedAt.toISOString().slice(0, 10);
+    const day = matchDay(result);
     if (!byDate.has(day)) byDate.set(day, []);
     byDate.get(day).push(result);
   }
-  return Array.from(byDate, ([day, results]) => `
+  return Array.from(byDate, ([day, results]) => {
+    const { games, wins } = dailyRecords.get(day);
+    const losses = games - wins;
+    const winRate = Math.round(100 * wins / games);
+    return `
     <section class="match-day" aria-labelledby="matches-${day}">
-      <h2 id="matches-${day}"><time datetime="${day}">${formatDate(results[0].playedAt)}</time></h2>
+      <h2 id="matches-${day}">
+        <time datetime="${day}">${formatDate(results[0].playedAt)}</time>
+        <span class="match-day-record">
+          ${games} ${games === 1 ? "game" : "games"}
+          <span class="match-day-divider" aria-hidden="true">/</span>
+          <span aria-hidden="true"><span class="positive">${wins}W</span> <span class="negative">${losses}L</span></span>
+          <span class="sr-only">${wins} wins, ${losses} losses</span>
+          <span class="match-day-divider" aria-hidden="true">/</span>
+          <span>${winRate}%<span class="sr-only"> win rate</span></span>
+        </span>
+      </h2>
       <ul class="match-list">${results.map(renderCard).join("")}</ul>
     </section>
-  `).join("");
+    `;
+  }).join("");
 }
 
-function appendMatchHistory(container, rows, renderCard) {
+function appendMatchHistory(container, rows, renderCard, visibleCount = matchBatchSize) {
   if (!rows.length) return;
-  let visible = Math.min(rows.length, matchBatchSize);
+  const dailyRecords = new Map();
+  for (const result of rows) {
+    const day = matchDay(result);
+    if (!dailyRecords.has(day)) dailyRecords.set(day, { games: 0, wins: 0 });
+    const record = dailyRecords.get(day);
+    record.games++;
+    record.wins += Number(result.place === 1);
+  }
+  let visible = Math.min(rows.length, Math.max(matchBatchSize, visibleCount));
   const summary = document.createElement("section");
   summary.className = "panel recent-form";
   summary.innerHTML = recentForm(rows.slice(0, visible));
@@ -544,7 +595,7 @@ function appendMatchHistory(container, rows, renderCard) {
 
   const groups = document.createElement("div");
   groups.className = "match-batches";
-  groups.innerHTML = matchGroups(rows.slice(0, visible), renderCard);
+  groups.innerHTML = matchGroups(rows.slice(0, visible), dailyRecords, renderCard);
   container.append(groups);
   if (visible === rows.length) return;
 
@@ -555,7 +606,7 @@ function appendMatchHistory(container, rows, renderCard) {
   more.addEventListener("click", () => {
     const next = Math.min(rows.length, visible + matchBatchSize);
     const fragment = document.createElement("template");
-    fragment.innerHTML = matchGroups(rows.slice(visible, next), renderCard);
+    fragment.innerHTML = matchGroups(rows.slice(visible, next), dailyRecords, renderCard);
     const firstNewControl = fragment.content.querySelector(".match-detail-toggle");
     const first = fragment.content.firstElementChild;
     const last = groups.lastElementChild;
@@ -579,52 +630,107 @@ function publicFinish(game) {
 }
 
 let publicHistoryRequest;
+let bundledHistory;
 let publicPlacements;
 const loadedPublicHistories = new Map();
+const loadedBestSeasons = new Map();
+const pendingHistoryLoads = new Map();
 
-function loadPublicHistory() {
-  if (publicHistoryRequest) return publicHistoryRequest;
-  publicHistoryRequest = new Promise((resolve, reject) => {
-    const script = document.createElement("script");
-    script.src = "./match-history.js";
+function loadHistoryScript(doc, src) {
+  return new Promise((resolve, reject) => {
+    const script = doc.createElement("script");
+    script.src = src;
     script.onload = resolve;
     script.onerror = () => {
       script.remove();
-      publicHistoryRequest = null;
-      reject();
+      reject(new Error("Match snapshot could not load."));
     };
-    document.head.append(script);
+    doc.head.append(script);
+  });
+}
+
+async function readBundledHistory(fresh) {
+  if (!localFile) {
+    await loadHistoryScript(document, "./match-history.js");
+    return colonistMatchHistory;
+  }
+
+  // Use a clean document so the snapshot's const declarations can run again.
+  const frame = document.createElement("iframe");
+  frame.hidden = true;
+  document.body.append(frame);
+  try {
+    const doc = frame.contentDocument;
+    const suffix = fresh ? `?updated=${Date.now()}` : "";
+    await Promise.all([
+      loadHistoryScript(doc, new URL("./match-history.js" + suffix, document.baseURI)),
+      loadHistoryScript(doc, new URL("./best-seasons.js" + suffix, document.baseURI)).catch(() => {})
+    ]);
+    const reader = doc.createElement("script");
+    reader.textContent = `
+      if (typeof colonistMatchHistory !== "undefined") {
+        window.profileSnapshot = {
+          players: colonistMatchHistory.players,
+          bestSeasons: {
+            ...colonistMatchHistory.bestSeasons,
+            ...(typeof localBestSeasons === "undefined" ? {} : localBestSeasons)
+          }
+        };
+      }
+    `;
+    doc.head.append(reader);
+    return frame.contentWindow.profileSnapshot;
+  } finally {
+    frame.remove();
+  }
+}
+
+function loadPublicHistory(fresh = false) {
+  if (publicHistoryRequest) return publicHistoryRequest;
+  if (bundledHistory && !fresh) return Promise.resolve(bundledHistory);
+  publicHistoryRequest = readBundledHistory(fresh).then(snapshot => {
+    if (!snapshot?.players) throw new Error("Match snapshot is unreadable.");
+    bundledHistory = snapshot;
+    publicPlacements = null;
+    if (fresh) recentFinishesRequest = null;
+    return snapshot;
+  }).finally(() => {
+    publicHistoryRequest = null;
   });
   return publicHistoryRequest;
 }
 
-async function loadPlayerHistory(id) {
-  if (location.protocol !== "file:") {
+async function loadPlayerHistory(id, fresh = false) {
+  if (!localFile) {
     try {
-      const response = await fetch(`./api/player-history?player=${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(5000) });
+      const path = `./api/player-history?view=profile&player=${encodeURIComponent(id)}${fresh ? "&fresh=1" : ""}`;
+      const response = await fetch(path, { signal: AbortSignal.timeout(5000), cache: fresh ? "no-store" : "default" });
       if (response.ok) {
-        const games = await response.json();
+        const payload = await response.json();
+        const games = Array.isArray(payload) ? payload : payload?.games;
         if (Array.isArray(games)) {
           loadedPublicHistories.set(id, games);
+          if (payload.bestSeasons) loadedBestSeasons.set(id, payload.bestSeasons);
           return;
         }
       }
-    } catch {
-      // The bundled snapshot remains available if the live history request fails.
+      if (fresh) throw new Error("Match history could not be updated.");
+    } catch (error) {
+      if (fresh) throw error;
     }
   }
-  await loadPublicHistory();
-  const players = colonistMatchHistory.players;
+  const { players, bestSeasons: best } = await loadPublicHistory(fresh);
   loadedPublicHistories.set(id, Object.hasOwn(players, id) ? players[id] : []);
+  if (best && Object.hasOwn(best, id)) loadedBestSeasons.set(id, best[id]);
 }
 
 function publicMatchPlacements(game, player) {
   if (game.standings?.length === game.seats) {
     return game.standings.map(entry => ({ ...entry, id: entry.name.toLowerCase() }));
   }
-  if (!publicPlacements && typeof colonistMatchHistory !== "undefined") {
+  if (!publicPlacements && bundledHistory) {
     publicPlacements = new Map();
-    for (const [id, games] of Object.entries(colonistMatchHistory.players)) {
+    for (const [id, games] of Object.entries(bundledHistory.players)) {
       for (const result of games) {
         if (!result.id) continue;
         if (!publicPlacements.has(result.id)) publicPlacements.set(result.id, { reports: new Map() });
@@ -659,18 +765,72 @@ function publicLineupPlayer({ id, name }, player) {
   return `<span class="lineup-player${id === player.id ? " lineup-viewed" : ""}">${label}</span>`;
 }
 
+const matchAgeFormat = new Intl.RelativeTimeFormat("en");
+const matchDateTime = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });
+
+function matchAge(playedAt) {
+  const minutes = Math.floor((Date.now() - playedAt) / 60_000);
+  if (minutes < 1) return "Just now";
+  if (minutes < 60) return matchAgeFormat.format(-minutes, "minute");
+  if (minutes < 1440) return matchAgeFormat.format(-Math.floor(minutes / 60), "hour");
+  return matchAgeFormat.format(-Math.floor(minutes / 1440), "day");
+}
+
+function matchDuration(duration) {
+  if (!/^(?:\d{1,2}:)?\d{1,2}:\d{2}$/.test(duration ?? "")) return "";
+  const parts = duration.split(":").reverse().map(Number);
+  const units = ["s", "m", "h"];
+  return parts.map((value, index) => value ? `${value}${units[index]}` : "").reverse().filter(Boolean).join(" ") || "0s";
+}
+
+function matchSnapshotRatings(game, mode, lineup) {
+  if (!mode) return null;
+  const summarize = (date, ratings, sameDay = false) => {
+    const available = ratings.filter(Number.isFinite);
+    if (!available.length) return null;
+    return {
+      date, ratings, sameDay,
+      average: Math.round(available.reduce((total, rating) => total + rating, 0) / available.length)
+    };
+  };
+  const capturedAt = new Date(liveBoards[mode].collectedAt);
+  if (capturedAt <= game.playedAt) {
+    const latest = summarize(snapshotDay.format(capturedAt), lineup.map(({ id }) => leagues[mode].byPlayer.get(id)?.rating));
+    if (latest) return latest;
+  }
+
+  const history = typeof colonistRatingHistory === "undefined" ? [] : colonistRatingHistory;
+  const matchDate = snapshotDay.format(game.playedAt);
+  const readSnapshot = (entry, sameDay) => {
+    if (!entry) return null;
+    return summarize(entry.day, lineup.map(({ id }) =>
+      entry.ratings[mode]?.find(([playerId]) => playerId === id)?.[1]), sameDay);
+  };
+  return readSnapshot(history.findLast(entry => entry.day < matchDate), false)
+    ?? readSnapshot(history.findLast(entry => entry.day === matchDate), true);
+}
+
 function publicMatchCard(game, player) {
   const detailsId = `public-match-${game.index}`;
   const lineup = publicMatchPlacements(game, player).sort((a, b) => (a.place ?? Infinity) - (b.place ?? Infinity));
   const placement = place => finishes[place] ?? String(place);
   const ownPoints = lineup.find(entrant => entrant.id === player.id)?.points;
+  const duration = matchDuration(game.duration);
+  const won = game.place === 1;
   const label = game.seats === 4 ? "4P" : game.seats === 2 ? "1v1" : `${game.seats} Players`;
   const mode = game.seats === 4 ? defaultMode : game.seats === 2 ? "classic1v1" : undefined;
-  return `<li class="match-card ${game.place === 1 ? "match-win" : "match-loss"}">
+  const snapshot = matchSnapshotRatings(game, mode, lineup);
+  return `<li class="match-card ${won ? "match-win" : "match-loss"}">
     <div class="match-card-summary">
       <div class="match-queue">
         <span class="match-result-token">${publicFinish(game)}</span>
-        <div><strong>${label}</strong>${Number.isInteger(ownPoints) ? `<span>${ownPoints} VP</span>` : ""}</div>
+        <div class="match-card-meta">
+          <div class="match-card-format">
+            <strong>${label}</strong>
+            ${Number.isInteger(ownPoints) ? `<span>${ownPoints} VP</span>` : ""}
+          </div>
+          <time class="match-age" datetime="${game.playedAt.toISOString()}" title="${matchDateTime.format(game.playedAt)}">${matchAge(game.playedAt)}</time>
+        </div>
       </div>
       <ul class="match-lineup" aria-label="Players">${lineup.map(entrant => `<li>${publicLineupPlayer(entrant, player)}
         ${entrant.place ? `<small>${placement(entrant.place)}</small>` : ""}</li>`).join("")}</ul>
@@ -679,16 +839,26 @@ function publicMatchCard(game, player) {
       </button>
     </div>
     <div id="${detailsId}" class="match-expanded table-scroll" hidden>
+      ${duration || mode ? `<div class="match-detail-meta">
+        ${duration ? `<span class="match-detail-duration">Duration <strong>${duration}</strong></span>` : ""}
+        ${snapshot ? `${snapshot.sameDay ? "" : `<span>Elo snapshot <time datetime="${snapshot.date}">${formatDate(new Date(snapshot.date))}</time></span>`}
+          <span>Average Elo <strong>${rank(snapshot.average)}</strong></span>`
+          : mode ? "<span>Elo unavailable for this match</span>" : ""}
+      </div>` : ""}
       ${standingsTable(lineup, entrant => {
         const entry = playersById.get(entrant.id);
         return entry ? playerLink(entry, mode)
           : `<span class="player-link">${avatar({ name: entrant.name, color: player.color })}<span class="player-name">${escapeText(entrant.name)}</span></span>`;
-      }, entrant => entrant.place ? publicFinish({ ...entrant, seats: game.seats }) : missingResult("Finish"))}
+      }, entrant => entrant.place ? publicFinish({ ...entrant, seats: game.seats }) : missingResult("Finish"), snapshot)}
     </div>
   </li>`;
 }
 
-function publicMatchHistory(player, mode, params) {
+const matchRefreshState = `<div class="panel match-refresh-state" role="status" hidden>
+  <span class="match-refresh-spinner" aria-hidden="true"></span><span class="match-refresh-message"></span>
+</div>`;
+
+function publicMatchHistory(player, mode, params, visibleCount) {
   const games = (loadedPublicHistories.get(player.id) ?? [])
     .map((game, index) => ({ ...game, index, playedAt: new Date(game.playedAt) }));
   const options = [["all", "All"], ...modeOptions];
@@ -700,38 +870,121 @@ function publicMatchHistory(player, mode, params) {
   history.innerHTML = games.length ? `${controls("filter", "Match format", options, filter, next => profileLink(player.id, mode, next))}
     ${rows.length ? "" : '<p class="empty">No games in this format in the captured history.</p>'}`
     : '<section class="panel empty"><h2>Match history</h2><p>No public games have been collected for this player.</p></section>';
-  if (rows.length) appendMatchHistory(history, rows, game => publicMatchCard(game, player));
+  history.insertAdjacentHTML("beforeend", matchRefreshState);
+  if (rows.length) appendMatchHistory(history, rows, game => publicMatchCard(game, player), visibleCount);
   return history;
+}
+
+const profileUpdates = new Map();
+let profileUpdateTimer;
+
+function paintProfileUpdate() {
+  clearTimeout(profileUpdateTimer);
+  const button = view.querySelector(".profile-update");
+  if (!button) return;
+  const { id } = currentRoute();
+  const state = profileUpdates.get(id);
+  const seconds = Math.max(0, Math.ceil(((state?.readyAt ?? 0) - Date.now()) / 1000));
+  const busy = Boolean(state?.pending);
+  const initialLoad = view.querySelector('.public-match-loading[aria-busy="true"]');
+  button.setAttribute("aria-disabled", String(busy || seconds > 0 || Boolean(initialLoad)));
+  button.textContent = seconds ? `Update (${seconds}s)` : "Update";
+  const feed = view.querySelector(".public-match-feed, .public-match-loading");
+  feed.toggleAttribute("data-refreshing", busy);
+  const status = feed.querySelector(".match-refresh-state");
+  status.hidden = !busy && !state?.failed;
+  status.toggleAttribute("data-loading", busy);
+  const message = busy ? "Updating matches…" : state?.failed ? "Match history could not be updated." : "";
+  const label = status.querySelector(".match-refresh-message");
+  if (label.textContent !== message) label.textContent = message;
+  if (seconds) profileUpdateTimer = setTimeout(paintProfileUpdate, 1000);
+}
+
+function showProfileMatches(player, mode, params, repaintMatches = true) {
+  view.querySelector(".best-season-slot").innerHTML = bestSeasonRow(loadedBestSeasons.get(player.id)?.[mode]);
+  const feed = view.querySelector(".public-match-feed, .public-match-loading");
+  if (repaintMatches || feed.classList.contains("public-match-loading")) {
+    const visible = feed.querySelectorAll(".match-card").length;
+    feed.replaceWith(publicMatchHistory(player, mode, params, visible));
+  }
+}
+
+async function updatePlayerHistory(player) {
+  const now = Date.now();
+  const previous = profileUpdates.get(player.id);
+  if (previous?.pending || previous?.readyAt > now ||
+      view.querySelector('.public-match-loading[aria-busy="true"]')) return;
+  const state = { readyAt: now + 30_000, pending: true, failed: false };
+  profileUpdates.set(player.id, state);
+  paintProfileUpdate();
+  const before = loadedPublicHistories.get(player.id);
+  try {
+    await Promise.all([
+      loadPlayerHistory(player.id, true),
+      new Promise(resolve => setTimeout(resolve, 350))
+    ]);
+    const changed = JSON.stringify(loadedPublicHistories.get(player.id)) !== JSON.stringify(before);
+    const { route, id, params } = currentRoute();
+    if (route === "player" && id === player.id) {
+      showProfileMatches(player, selectedMode(params, "mode", defaultProfileMode(id)), params, changed);
+    }
+  } catch {
+    state.failed = true;
+  } finally {
+    state.pending = false;
+    paintProfileUpdate();
+  }
 }
 
 function snapshotPlayerProfile(player, params) {
   const mode = selectedMode(params, "mode", defaultProfileMode(player.id));
-  const stats = leagues[mode].byPlayer.get(player.id);
+  const stats = snapshotProfileStats(player.id, mode);
+  const placement = trackedRankings[player.id]?.modes[mode]?.placement;
+  const emptyRank = placement
+    ? `${placement.played} of ${placement.required} placement games played this season.`
+    : `This player is outside the captured top ${rank(liveBoards[mode].players.length)} for this mode.`;
   const historyLoaded = loadedPublicHistories.has(player.id);
   view.innerHTML = `
     <div class="profile-heading panel">
-      <div class="profile-identity">${avatar(player)}<div class="player-name"><h1 id="view-heading" tabindex="-1">${escapeText(player.name)}</h1>${countryFlag(player)}</div></div>
+      <div class="profile-identity">${avatar(player)}<div>
+        <div class="player-name"><h1 id="view-heading" tabindex="-1">${escapeText(player.name)}</h1>${countryFlag(player)}</div>
+        <div class="profile-update-row">
+          <button type="button" class="profile-update">Update</button>
+        </div>
+      </div></div>
     </div>
     <div class="profile-grid">
       <aside class="profile-sidebar" aria-label="Player statistics">
         ${profileSummary(stats, mode, next => profileLink(player.id, next, params.get("queue")),
-          `This player is outside the captured top ${rank(liveBoards[mode].players.length)} for this mode.`)}
+          emptyRank,
+          loadedBestSeasons.get(player.id)?.[mode])}
         ${snapshotRatingChart(player, mode, stats)}
       </aside>
-      <section class="panel empty public-match-loading" aria-label="Match history" aria-busy="true"><p>Loading match history…</p></section>
+      <section class="public-match-loading" aria-label="Match history" aria-busy="true">
+        <div class="panel empty"><p>Loading match history…</p></div>
+        ${matchRefreshState}
+      </section>
     </div>`;
   const loading = view.querySelector(".public-match-loading");
+  view.querySelector(".profile-update").addEventListener("click", () => updatePlayerHistory(player));
   if (historyLoaded) {
-    loading.replaceWith(publicMatchHistory(player, mode, params));
+    showProfileMatches(player, mode, params);
   } else {
-    loadPlayerHistory(player.id).then(() => {
-      if (loading.isConnected) loading.replaceWith(publicMatchHistory(player, mode, params));
+    if (!pendingHistoryLoads.has(player.id)) {
+      pendingHistoryLoads.set(player.id, loadPlayerHistory(player.id).finally(() => pendingHistoryLoads.delete(player.id)));
+    }
+    pendingHistoryLoads.get(player.id).then(() => {
+      if (!loading.isConnected) return;
+      showProfileMatches(player, mode, params);
+      paintProfileUpdate();
     }).catch(() => {
       if (!loading.isConnected) return;
       loading.removeAttribute("aria-busy");
-      loading.innerHTML = "<p>Match history could not load. Reload the page to try again.</p>";
+      loading.querySelector(".empty p").textContent = "Match history could not load. Select Update to try again.";
+      paintProfileUpdate();
     });
   }
+  paintProfileUpdate();
 }
 
 function playerProfile(player, params) {
@@ -769,13 +1022,17 @@ function missingResult(label) {
   return `<span class="muted" title="${label} unavailable">—</span>`;
 }
 
-function standingsTable(results, renderPlayer, renderResult) {
+function standingsTable(results, renderPlayer, renderResult, snapshot) {
+  const ratings = snapshot?.ratings;
+  const ratingNote = snapshot?.sameDay
+    ? ` title="Ratings from ${formatDate(new Date(snapshot.date))}, possibly recorded after the match."` : "";
   return `<table class="history">
     <caption class="sr-only">Match standings</caption>
-    <thead><tr><th scope="col">Result</th><th scope="col">Player</th><th scope="col" class="numeric">Points</th></tr></thead>
-    <tbody>${results.map(result => `<tr><td>${renderResult(result)}</td>
+    <thead><tr><th scope="col">Result</th><th scope="col">Player</th><th scope="col" class="numeric">Points</th>${ratings ? `<th scope="col" class="numeric"${ratingNote}>Elo</th>` : ""}</tr></thead>
+    <tbody>${results.map((result, index) => `<tr><td>${renderResult(result)}</td>
       <td>${renderPlayer(result)}</td>
-      <td class="numeric">${result.points ?? missingResult("Points")}</td></tr>`).join("")}</tbody>
+      <td class="numeric">${result.points ?? missingResult("Points")}</td>
+      ${ratings ? `<td class="numeric">${Number.isFinite(ratings[index]) ? rank(ratings[index]) : missingResult("Snapshot Elo")}</td>` : ""}</tr>`).join("")}</tbody>
   </table>`;
 }
 

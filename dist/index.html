@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#191919">
   <title>HexRank</title>
   <base href="./">
-  <script>if (location.protocol !== "file:") document.querySelector("base").href = "/";</script>
+  <script>document.querySelector("base").href = location.protocol === "file:" ? location.href.split("#")[0] : "/";</script>
   <link rel="icon" href="./favicon.png" type="image/png" sizes="64x64">
   <script type="application/ld+json">
     {"@context":"https://schema.org","@type":"WebSite","name":"HexRank","url":"https://hexrank.org/"}

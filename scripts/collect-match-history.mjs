@@ -1,7 +1,9 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import vm from "node:vm";
 import { chromium } from "playwright";
 import { writeRecentFinishes } from "./recent-finishes.mjs";
+import { declineOptionalCookies } from "./colonist-profile.mjs";
 
 const dist = new URL("../dist/", import.meta.url);
 const data = new URL("../data/", import.meta.url);
@@ -17,6 +19,8 @@ const requestedPlayer = process.argv.find(arg => arg.startsWith("--player="))?.s
 const selectionPath = process.argv.find(arg => arg.startsWith("--players-file="))?.slice("--players-file=".length);
 const selection = selectionPath ? new Set(JSON.parse(await readFile(selectionPath, "utf8"))) : null;
 const backfill = process.argv.includes("--backfill");
+const bestSeasonsOnly = process.argv.includes("--best-seasons-only");
+const directProfiles = process.argv.includes("--direct-profiles");
 if (requestedMode && !modes.includes(requestedMode)) throw new Error("Use --mode=classic4p or --mode=classic1v1");
 const maxProfiles = Number(process.argv.find(arg => arg.startsWith("--max-profiles="))?.split("=")[1] ?? Infinity);
 if (!(maxProfiles > 0) || (Number.isFinite(maxProfiles) && !Number.isSafeInteger(maxProfiles))) {
@@ -28,6 +32,7 @@ const historyLimit = Number(process.argv.find(arg => arg.startsWith("--history-l
 if (![20, 40].includes(historyLimit)) throw new Error("--history-limit must be 20 or 40");
 const intervalMs = 4000;
 const published = new URL("match-history.js", dist);
+const bestSeasonSnapshot = new URL("best-seasons.js", dist);
 const checkpoint = new URL(`.capture-history-${historyLimit}-${snapshot.day}.json`, data);
 const cooldown = new URL(".capture-history-cooldown.json", data);
 const backfillSuffix = historyLimit === 20 ? "" : "-40";
@@ -46,7 +51,13 @@ function rememberStandings(game) {
 
 async function saveJson(url, contents) {
   const temporary = new URL(url.href + `.${process.pid}.tmp`);
-  await writeFile(temporary, contents);
+  const file = await open(temporary, "w");
+  try {
+    await file.writeFile(contents);
+    await file.sync();
+  } finally {
+    await file.close();
+  }
   await rename(temporary, url);
 }
 
@@ -83,19 +94,22 @@ function readStandings(rows, game) {
   return standings.length === game.seats && standings.every(Boolean) ? standings : null;
 }
 
-async function declineOptionalCookies(page) {
-  const consent = page.locator(".fc-consent-root");
-  const decline = consent.getByRole("button", { name: /^(do not consent|reject all|necessary only)$/i }).first();
-  if (await decline.isVisible()) {
-    await decline.click({ timeout: 5000 });
-    return true;
-  }
-  const manage = consent.getByRole("button", { name: "Manage options", exact: true });
-  if (!(await manage.isVisible())) return false;
-  await manage.click({ timeout: 5000 });
-  const confirm = consent.locator("button.fc-confirm-choices:visible").first();
-  await confirm.click({ timeout: 7000 });
-  return true;
+async function readBestSeasons(profile, timeout = 3500) {
+  const heading = profile.getByRole("heading", { name: "Best Seasons", exact: true });
+  if (!(await heading.waitFor({ timeout }).then(() => true, () => false))) return null;
+  return heading.evaluate(element => {
+    const modes = new Map([["4 Players", "classic4p"], ["1v1", "classic1v1"]]);
+    const sections = element.closest("section")?.querySelectorAll("button") ?? [];
+    return Object.fromEntries([...sections].flatMap(button => {
+      const mode = modes.get(button.firstElementChild?.textContent.trim());
+      const badge = button.firstElementChild?.nextElementSibling;
+      const label = badge?.querySelector("img[alt]")?.alt.trim() || badge?.textContent.trim();
+      const division = label?.match(/^(Bronze|Silver|Gold|Platinum|Diamond)(?: [IVX]+)?$/)?.[1] ?? null;
+      const position = /^#[1-9]\d{0,8}$/.test(label);
+      const season = Number(button.lastElementChild?.textContent.trim().match(/^S(\d{1,3})$/)?.[1]);
+      return mode && (division || position) && season > 0 ? [[mode, { division, label, season }]] : [];
+    }));
+  });
 }
 
 async function collectPlayer(page, name, isPaused, direct = false) {
@@ -131,12 +145,10 @@ async function collectPlayer(page, name, isPaused, direct = false) {
       if (!(await username.count())) await search.fill(name, { timeout: 3000 });
       await username.click({ timeout: 4000 });
     }
+    const best = await readBestSeasons(dialog);
+    if (best && !isPaused()) bestSeasons.set(name.toLowerCase(), best);
     const historyButton = dialog.getByRole("button", { name: "History", exact: true });
-    if (direct) {
-      await page.locator(".fc-consent-root .fc-cta-manage-options:visible").first()
-        .waitFor({ timeout: 5000 }).catch(() => {});
-      await declineOptionalCookies(page);
-    }
+    if (direct) await declineOptionalCookies(page);
     try {
       await historyButton.click({ timeout: 6000 });
     } catch (error) {
@@ -148,12 +160,14 @@ async function collectPlayer(page, name, isPaused, direct = false) {
     const history = dialog.getByRole("table").first();
     const rows = history.locator(":scope > tbody > tr");
     await rows.first().waitFor({ timeout: 8000 });
-    const games = await rows.evaluateAll((elements, limit) => elements.slice(0, limit).map(row => {
+    const entries = await rows.evaluateAll((elements, limit) => elements.map((row, rowIndex) => {
       const [date, rank, opponents, duration, replay] = row.cells;
-      return { date: date.innerText.trim(), rank: rank.innerText.trim(),
+      if (!duration) return null;
+      return { rowIndex, date: date.innerText.trim(), rank: rank.innerText.trim(),
         players: [...opponents.querySelectorAll("span[tabindex]")].map(player => player.innerText.trim()).filter(Boolean),
-        duration: duration.innerText.trim(), replay: replay.querySelector("a[href]")?.href };
-    }), historyLimit).then(rows => rows.map(readGame));
+        duration: duration.innerText.trim(), replay: replay?.querySelector("a[href]")?.href };
+    }).filter(Boolean).slice(0, limit), historyLimit);
+    const games = entries.map(readGame);
     for (const [index, game] of games.entries()) {
       if (isPaused()) break;
       const cached = standingsByMatch.get(game.id);
@@ -163,8 +177,9 @@ async function collectPlayer(page, name, isPaused, direct = false) {
         reusedStandings++;
         continue;
       }
-      const trigger = rows.nth(index).locator(":scope > td").first();
-      const tables = rows.nth(index + 1).locator("table");
+      const { rowIndex } = entries[index];
+      const trigger = rows.nth(rowIndex).locator(":scope > td").first();
+      const tables = rows.nth(rowIndex + 1).locator("table");
       const table = tables.filter({ has: page.getByRole("columnheader", { name: "VP", exact: true }) }).last();
       let opened = false;
       try {
@@ -181,8 +196,14 @@ async function collectPlayer(page, name, isPaused, direct = false) {
         rememberStandings(game);
       } catch (error) {
         console.warn(`Could not read standings for ${name}, game ${index + 1}: ${error.message.split("\n")[0]}`);
-      } finally {
-        if (opened && await tables.count()) await trigger.click({ timeout: 5000 });
+      }
+      if (opened && await tables.count()) {
+        try {
+          await trigger.click({ timeout: 5000 });
+        } catch (error) {
+          console.warn(`Could not close standings for ${name}, game ${index + 1}: ${error.message.split("\n")[0]}`);
+          break;
+        }
       }
     }
     return games.sort((a, b) => b.playedAt.localeCompare(a.playedAt));
@@ -200,6 +221,93 @@ await mkdir(data, { recursive: true });
 for (const entry of await readOptional(checkpoint, JSON.parse, [])) matchesByPlayer.set(...entry);
 const earlier = await readOptional(published, contents => vm.runInNewContext(contents + "\ncolonistMatchHistory"), { players: {} });
 const previous = earlier.players;
+const savedBestSeasons = await readOptional(bestSeasonSnapshot,
+  contents => vm.runInNewContext(contents + "\n;localBestSeasons"), {});
+const bestSeasons = new Map(Object.entries({ ...earlier.bestSeasons, ...savedBestSeasons }));
+
+function saveBestSeasons() {
+  return saveJson(bestSeasonSnapshot, `const localBestSeasons = ${JSON.stringify(Object.fromEntries(bestSeasons))};\n`);
+}
+
+async function backfillBestSeasons() {
+  const names = new Map([...Object.values(snapshot.boards).flatMap(board => board.players.map(player => player.name)),
+    ...trackedNames].map(name => [name.toLowerCase(), name]));
+  const pending = [...names].filter(([id]) => !bestSeasons.has(id) && (!requestedPlayer || requestedPlayer === id) &&
+    (!selection || selection.has(id))).slice(0, maxProfiles);
+  const statusPath = new URL(".best-seasons-progress.json", data);
+  const remaining = () => [...names.keys()].filter(id => !bestSeasons.has(id)).length;
+  const failures = new Set();
+  let unsaved = 0;
+  let resumeAt = await readOptional(cooldown, JSON.parse, 0);
+
+  async function saveProgress() {
+    if (unsaved) {
+      await saveBestSeasons();
+      unsaved = 0;
+    }
+    const status = { total: names.size, checked: names.size - remaining(), unavailable: [...failures], resumeAt };
+    await saveJson(statusPath, JSON.stringify(status));
+    console.log(`Best Seasons checked: ${status.checked}/${status.total}. ${failures.size} unavailable this pass.`);
+  }
+
+  if (!pending.length) {
+    await saveProgress();
+    return;
+  }
+  const browser = await chromium.launch({ channel: process.env.HEXRANK_BROWSER_CHANNEL || "chrome" });
+  try {
+    const page = await browser.newPage({ locale: "en-US", timezoneId: "UTC" });
+    page.on("response", response => {
+      if (new URL(response.url()).origin !== "https://colonist.io" || response.status() !== 429) return;
+      const retryAfter = response.headers()["retry-after"];
+      const retryAt = /^\d+$/.test(retryAfter ?? "") ? Date.now() + Number(retryAfter) * 1000 : Date.parse(retryAfter);
+      resumeAt = Math.max(resumeAt, Number.isFinite(retryAt) ? retryAt : Date.now() + 10 * 60_000);
+    });
+
+    for (let pass = 0; pass < 2; pass++) {
+      const batch = pass === 0 ? pending : pending.filter(([id]) => failures.has(id));
+      for (const [id, name] of batch) {
+        while (true) {
+          if (resumeAt > Date.now()) {
+            await saveJson(cooldown, JSON.stringify(resumeAt));
+            await saveProgress();
+            console.log(`Colonist rate limit. Resuming at ${new Date(resumeAt).toISOString()}.`);
+            await delay(resumeAt - Date.now());
+          }
+          resumeAt = 0;
+          try {
+            const url = `https://colonist.io/profile/${encodeURIComponent(name)}`;
+            const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20000 });
+            if (!response?.ok() || page.url() !== url) throw new Error(`Profile HTTP ${response?.status() ?? "unknown"}`);
+            const best = await readBestSeasons(page.locator("body"), 7500);
+            if (!best) throw new Error("Best Seasons was unavailable");
+            if (!resumeAt) {
+              bestSeasons.set(id, best);
+              failures.delete(id);
+              unsaved++;
+            }
+          } catch (error) {
+            if (!resumeAt) {
+              failures.add(id);
+              console.warn(`Could not read Best Seasons for ${name}: ${error.message.split("\n")[0]}`);
+            }
+          }
+          if (unsaved >= 20) await saveProgress();
+          if (!resumeAt) break;
+        }
+        await delay(intervalMs);
+      }
+    }
+  } finally {
+    await browser.close();
+    await saveProgress();
+  }
+}
+
+if (bestSeasonsOnly) {
+  await backfillBestSeasons();
+  process.exit(0);
+}
 for (const games of [...Object.values(previous), ...matchesByPlayer.values()]) {
   for (const game of games) rememberStandings(game);
 }
@@ -223,11 +331,13 @@ function needsHistory(name) {
   const games = matchesByPlayer.get(id) ?? (Object.hasOwn(previous, id) ? previous[id] : undefined);
   const hasStandings = games?.some(game => Array.isArray(game.standings));
   if (backfill) return !completeHistory(id, games) && (unavailable.get(id) ?? 0) < 2;
-  return !hasStandings || (!matchesByPlayer.has(id) && refreshedDay(id) !== snapshot.day);
+  if (requestedPlayer === id || (directProfiles && selection?.has(id))) return true;
+  return (!bestSeasons.has(id) && !matchesByPlayer.has(id)) ||
+    !hasStandings || (!matchesByPlayer.has(id) && refreshedDay(id) !== snapshot.day);
 }
 
 async function collectPending() {
-  const boards = trackedOnly ? [] : (requestedMode ? [requestedMode] : modes).map(mode => snapshot.boards[mode]);
+  let boards = trackedOnly ? [] : (requestedMode ? [requestedMode] : modes).map(mode => snapshot.boards[mode]);
   if (backfill && !requestedMode) {
     const coverage = board => board.players.filter(({ name }) =>
       (matchesByPlayer.get(name.toLowerCase()) ?? previous[name.toLowerCase()])?.length).length;
@@ -237,6 +347,11 @@ async function collectPending() {
     const boardedIds = new Set(boards.flatMap(board => board.players.map(player => player.name.toLowerCase())));
     const extraPlayers = trackedNames.filter(name => !boardedIds.has(name.toLowerCase())).map(name => ({ name }));
     if (extraPlayers.length) boards.unshift({ direct: true, players: extraPlayers });
+  }
+  if (directProfiles) {
+    const players = new Map(boards.flatMap(board =>
+      board.players.map(player => [player.name.toLowerCase(), player])));
+    boards = [{ direct: true, players: [...players.values()] }];
   }
   const selected = ({ name }) => (!requestedPlayer || name.toLowerCase() === requestedPlayer) &&
     (!selection || selection.has(name.toLowerCase()));
@@ -296,7 +411,7 @@ async function collectPending() {
             console.log(`Collected ${collected} profiles in this batch.`);
           }
         } catch (error) {
-          console.warn(`Could not read ${name}: ${error.message.split("\n")[0]}`);
+          console.warn(`Could not read ${name}: ${error.message.split("\n").slice(0, 7).join("\n")}`);
           if (backfill && !resumeAt) unavailable.set(id, (unavailable.get(id) ?? 0) + 1);
           if (!resumeAt && await page.getByRole("dialog").isVisible()) {
             await page.reload({ waitUntil: "domcontentloaded", timeout: 30000 });
@@ -320,20 +435,23 @@ if (!process.argv.includes("--publish-only")) {
   if (Date.now() < until) console.warn(`Collection paused until ${new Date(until).toISOString()} or later.`);
   else await collectPending();
 }
-const players = Object.fromEntries([...cohort].flatMap(id => {
+const outputIds = requestedPlayer || selection ? new Set([...Object.keys(previous), ...cohort]) : cohort;
+const players = Object.fromEntries([...outputIds].flatMap(id => {
   const games = matchesByPlayer.get(id) ?? (Object.hasOwn(previous, id) ? previous[id] : undefined);
   return games ? [[id, games.map(({ replay, ...game }) => {
     const matchId = game.id ?? (replay ? new URL(replay).searchParams.get("gameId") : null);
     return /^\d+$/.test(matchId ?? "") ? { ...game, id: matchId } : game;
   })]] : [];
 }));
+if (directProfiles) await saveBestSeasons();
 if (!Object.keys(players).length) throw new Error("No match histories collected");
 const refreshed = Object.fromEntries(Object.keys(players).flatMap(id => {
   const day = matchesByPlayer.has(id) ? snapshot.day : refreshedDay(id);
   return day ? [[id, day]] : [];
 }));
 const capturedDepths = Object.fromEntries([...depth].filter(([id]) => Object.hasOwn(players, id)));
-const historyData = JSON.stringify({ collectedAt: new Date().toISOString(), players, refreshed, depth: capturedDepths });
+const capturedBestSeasons = Object.fromEntries([...bestSeasons].filter(([id]) => outputIds.has(id)));
+const historyData = JSON.stringify({ collectedAt: new Date().toISOString(), players, refreshed, depth: capturedDepths, bestSeasons: capturedBestSeasons });
 await saveJson(published, `const colonistMatchHistory = JSON.parse(${JSON.stringify(historyData)});\n`);
 await writeRecentFinishes(players, dist);
 console.log(`Saved ${Object.keys(players).length}/${cohort.size} profiles, including ${matchesByPlayer.size} from the current checkpoint.`);

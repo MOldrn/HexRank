@@ -5,6 +5,7 @@
 /dist/server/
 /dist/leaderboard-snapshot.js
 /dist/match-history.js
+/dist/best-seasons.js
 /dist/recent-finishes.json
 .env
 .env.*

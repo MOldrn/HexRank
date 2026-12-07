@@ -25,16 +25,24 @@ export default async function rankedData(request) {
   }
 
   const playerHistory = pathname === "/api/player-history";
-  const stored = await getStore(storeName).get(key);
+  const profileView = playerHistory && searchParams.get("view") === "profile";
+  const fresh = profileView && searchParams.get("fresh") === "1";
+  const store = getStore(storeName);
+  const profile = profileView ? await store.getWithMetadata(key, {
+    type: "json", ...(fresh ? { consistency: "strong" } : {})
+  }) : null;
+  const stored = profileView ? profile && JSON.stringify({
+    games: profile.data, bestSeasons: profile.metadata?.bestSeasons
+  }) : await store.get(key);
   if (stored === null && !playerHistory) {
     return new Response(null, { status: 404, headers: { "Cache-Control": "no-store" } });
   }
 
-  return new Response(request.method === "HEAD" ? null : (stored ?? "[]"), {
+  return new Response(request.method === "HEAD" ? null : (stored ?? (profileView ? '{"games":[]}' : "[]")), {
     headers: {
-      "Cache-Control": stored === null ? "no-store" : "public, max-age=60",
-      "Netlify-CDN-Cache-Control": stored === null ? "no-store" : "public, s-maxage=300",
-      ...(playerHistory ? { "Netlify-Vary": "query=player" } : {}),
+      "Cache-Control": fresh || stored === null ? "no-store" : "public, max-age=60",
+      "Netlify-CDN-Cache-Control": fresh || stored === null ? "no-store" : "public, s-maxage=300",
+      ...(playerHistory ? { "Netlify-Vary": "query=player|view|fresh" } : {}),
       "Content-Type": key === snapshotKey ? "text/javascript; charset=utf-8" : "application/json; charset=utf-8",
       "X-Content-Type-Options": "nosniff"
     }

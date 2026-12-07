@@ -1,17 +1,22 @@
 import { access, mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
+import { runInNewContext } from "node:vm";
 import { chromium } from "playwright";
+import { readTrackedRankings } from "./colonist-profile.mjs";
 
 const outputDirectory = new URL("../data/", import.meta.url);
 const sources = {
   classic4p: "https://colonist.io/leaderboards/Classic4P",
   classic1v1: "https://colonist.io/leaderboards/Classic1v1/"
 };
-const limit = 1250;
+const limit = 2000;
 const minimum = 50;
+const trackedOnly = process.argv.includes("--tracked-only");
 const hourly = process.argv.includes("--hourly");
 const refresh = hourly || process.argv.includes("--refresh");
 const runId = `${Date.now()}-${process.pid}`;
-const day = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Zagreb" }).format(new Date());
+const dayFormat = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Zagreb" });
+const day = dayFormat.format(new Date());
+const published = new URL("../dist/leaderboard-snapshot.js", import.meta.url);
 const capturePath = mode => new URL(`.capture-${day}-${mode}.json`, outputDirectory);
 const attemptPath = mode => new URL(`.attempt-${day}-${mode}${refresh ? `-${runId}` : ""}`, outputDirectory);
 const cooldownPath = new URL(".capture-leaderboard-cooldown.json", outputDirectory);
@@ -157,21 +162,32 @@ function validateRows(mode, rows) {
   return players;
 }
 
-function ratingsFor({ day, boards }) {
+function ratingsFor({ day, boards, tracked = {} }) {
   return {
     day,
-    ratings: Object.fromEntries(Object.keys(sources).map(mode => [
-      mode, boards[mode].players.map(({ name, rating }) => [name.toLowerCase(), rating])
-    ]))
+    ratings: Object.fromEntries(Object.keys(sources).map(mode => {
+      const ratings = new Map(boards[mode].players.map(({ name, rating }) => [name.toLowerCase(), rating]));
+      for (const [id, profile] of Object.entries(tracked)) {
+        const rating = profile.modes[mode]?.rating;
+        if (Number.isFinite(rating) && dayFormat.format(new Date(profile.collectedAt)) === day) ratings.set(id, rating);
+      }
+      return [mode, [...ratings]];
+    }))
   };
 }
 
 async function readRatingHistory(current) {
-  try {
-    const history = JSON.parse(await readFile(new URL(".previous-rating-history.json", outputDirectory), "utf8"));
-    return [...history.filter(entry => entry.day < current.day).slice(-29), ratingsFor(current)];
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
+  for (const [file, parse] of [
+    [new URL(".previous-rating-history.json", outputDirectory), JSON.parse],
+    [new URL("../dist/leaderboard-snapshot.js", import.meta.url),
+      contents => runInNewContext(contents + "\n;colonistRatingHistory", {}, { timeout: 5000 })]
+  ]) {
+    try {
+      const history = parse(await readFile(file, "utf8"));
+      return [...history.filter(entry => entry.day < current.day).slice(-29), ratingsFor(current)];
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
   }
   const earlierFiles = (await readdir(outputDirectory))
     .filter(name => /^leaderboards-\d{4}-\d{2}-\d{2}\.json$/.test(name) && name < `leaderboards-${current.day}.json`)
@@ -182,29 +198,24 @@ async function readRatingHistory(current) {
   return [...earlier, current].map(ratingsFor);
 }
 
-async function updateSnapshot(captures) {
-  const boards = {};
-  for (const mode of Object.keys(sources)) {
-    const capture = captures[mode] ?? JSON.parse(await readFile(capturePath(mode), "utf8"));
-    const players = validateRows(mode, capture.rows);
-    boards[mode] = { source: capture.source, collectedAt: capture.collectedAt, players };
-  }
-  const snapshot = { day, boards };
+async function updateSnapshot(boards, tracked, flags) {
+  const snapshot = { day, boards, tracked };
   const ratingHistory = await readRatingHistory(snapshot);
   const archive = new URL(`leaderboards-${day}.json`, outputDirectory);
   const archivedTemporary = new URL(`.capture-archive-${day}-${runId}.tmp`, outputDirectory);
   await writeFile(archivedTemporary, JSON.stringify(snapshot, null, 2) + "\n");
   await rename(archivedTemporary, archive);
-  const flags = (await readdir(new URL("../dist/flags/", import.meta.url)))
-    .filter(name => /^[a-z]{2}\.svg$/.test(name))
-    .map(name => name.slice(0, 2).toUpperCase());
-  const published = new URL("../dist/leaderboard-snapshot.js", import.meta.url);
   const temporary = new URL(`../dist/.leaderboard-snapshot-${process.pid}.tmp`, import.meta.url);
   await writeFile(temporary, `const colonistSnapshot = ${JSON.stringify({ ...snapshot, flags }, null, 2)};\n` +
     `const colonistRatingHistory = ${JSON.stringify(ratingHistory)};\n`);
   await rename(temporary, published);
   console.log(`Validated and saved standings for ${day} (${Object.entries(boards).map(([mode, board]) =>
     `${mode}: ${board.players.length}`).join(", ")}).`);
+}
+
+async function readOptional(file, parse) {
+  try { return parse(await readFile(file, "utf8")); }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
 }
 
 await mkdir(outputDirectory, { recursive: true });
@@ -215,8 +226,19 @@ for (const file of [cooldownPath, historyCooldownPath]) {
     if (error.code !== "ENOENT") throw error;
   }
 }
+const previous = await readOptional(published, contents => runInNewContext(contents + "\n;colonistSnapshot", {}, { timeout: 5000 }));
+if (trackedOnly && previous?.day !== day) throw new Error("Collect today's leaderboards before refreshing tracked profiles.");
+const trackedNames = await readOptional(new URL("../dist/tracked-players.js", import.meta.url),
+  contents => runInNewContext(contents + "\n;trackedPlayerNames", {}, { timeout: 5000 })) ?? [];
+const previousTracked = await readOptional(new URL(".previous-tracked-profiles.json", outputDirectory), JSON.parse) ?? previous?.tracked ?? {};
+const tracked = Object.fromEntries(trackedNames.flatMap(name => {
+  const id = name.toLowerCase();
+  return Object.hasOwn(previousTracked, id) ? [[id, previousTracked[id]]] : [];
+}));
+const flags = (await readdir(new URL("../dist/flags/", import.meta.url))).filter(name => /^[a-z]{2}\.svg$/.test(name))
+  .map(name => name.slice(0, 2).toUpperCase());
 const pending = [];
-for (const entry of Object.entries(sources)) {
+for (const entry of trackedOnly ? [] : Object.entries(sources)) {
   const [mode] = entry;
   if (hourly) {
     pending.push(entry);
@@ -230,7 +252,7 @@ for (const entry of Object.entries(sources)) {
   }
 }
 const captures = {};
-if (pending.length) {
+if (pending.length || ((trackedOnly || hourly) && trackedNames.length)) {
   requireSourceAvailable();
   const browser = await chromium.launch({ channel: process.env.HEXRANK_BROWSER_CHANNEL || "chrome" });
   try {
@@ -242,6 +264,17 @@ if (pending.length) {
       resumeAt = Math.max(resumeAt, Date.now() + 3_600_000, Number.isFinite(next) ? next : 0);
     });
     for (const [mode, source] of pending) captures[mode] = await capture(mode, source, page);
+    for (const name of trackedNames) {
+      requireSourceAvailable();
+      try {
+        const profile = await readTrackedRankings(page, name, flags);
+        requireSourceAvailable();
+        tracked[name.toLowerCase()] = profile;
+        console.log(`Read public ranked profile for ${name}.`);
+      } catch (error) {
+        console.warn(`Could not refresh ${name}'s rank: ${error.message.split("\n")[0]}`);
+      }
+    }
   } finally {
     await browser.close();
     if (resumeAt > Date.now()) {
@@ -252,4 +285,8 @@ if (pending.length) {
   console.log(`Using the captures already collected on ${day}; no new requests sent.`);
 }
 requireSourceAvailable();
-await updateSnapshot(captures);
+const boards = trackedOnly ? previous.boards : Object.fromEntries(await Promise.all(Object.keys(sources).map(async mode => {
+  const capture = captures[mode] ?? JSON.parse(await readFile(capturePath(mode), "utf8"));
+  return [mode, { source: capture.source, collectedAt: capture.collectedAt, players: validateRows(mode, capture.rows) }];
+})));
+await updateSnapshot(boards, tracked, flags);

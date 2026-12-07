@@ -2,7 +2,7 @@ import { getStore } from "@netlify/blobs";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { runInNewContext } from "node:vm";
-import { playerHistoryKey, recentKey, snapshotKey, storeName, validPlayerId } from "../netlify/hexrank-store.mjs";
+import { playerHistoryKey, recentKey, snapshotKey, storeName, validBestSeasons, validPlayerId } from "../netlify/hexrank-store.mjs";
 import { recentFinishes } from "./recent-finishes.mjs";
 
 const [sourcePath, ...options] = process.argv.slice(2);
@@ -20,7 +20,15 @@ const { snapshot, ratings } = runInNewContext(
   snapshotScript + "\n;({ snapshot: colonistSnapshot, ratings: colonistRatingHistory })", {}, { timeout: 5000 }
 );
 const historyScript = await readFile(resolve(sourcePath, "match-history.js"), "utf8");
-const { players } = runInNewContext(historyScript + "\n;colonistMatchHistory", {}, { timeout: 5000 });
+const { players, bestSeasons: bundledBest } = runInNewContext(historyScript + "\n;colonistMatchHistory", {}, { timeout: 5000 });
+let detachedBest;
+try {
+  detachedBest = runInNewContext((await readFile(resolve(sourcePath, "best-seasons.js"), "utf8")) +
+    "\n;localBestSeasons", {}, { timeout: 5000 });
+} catch (error) {
+  if (error.code !== "ENOENT") throw error;
+}
+const bestSeasons = { ...bundledBest, ...detachedBest };
 const boards = ["classic4p", "classic1v1"].map(mode => snapshot.boards[mode]);
 if (!Array.isArray(snapshot.flags) || !Array.isArray(ratings) || !boards.every(board =>
   Number.isFinite(Date.parse(board?.collectedAt)) && Array.isArray(board.players) && board.players.length > 0
@@ -41,7 +49,15 @@ if (trackedOnly && histories.length !== trackedIds.size) {
 }
 
 const finishes = recentFinishes(Object.fromEntries(histories));
+const historiesById = new Map(histories);
+const profiles = [...ids].filter(validPlayerId).flatMap(id => {
+  const best = Object.hasOwn(bestSeasons, id) ? bestSeasons[id] : undefined;
+  if (best !== undefined && !validBestSeasons(best)) throw new Error(`Invalid Best Seasons for ${id}.`);
+  const games = historiesById.get(id);
+  return games || best ? [{ id, games: games ?? [], best }] : [];
+});
 console.log(`4P: ${boards[0].players.length} players. 1v1: ${boards[1].players.length} players. Histories: ${histories.length} profiles.`);
+console.log(`Best Seasons checked: ${profiles.filter(profile => profile.best).length} profiles. Tracked ranked cards: ${Object.keys(snapshot.tracked ?? {}).length}.`);
 if (upload) {
   const siteID = process.env.NETLIFY_SITE_ID;
   const token = process.env.NETLIFY_AUTH_TOKEN;
@@ -54,13 +70,22 @@ if (upload) {
     throw new Error("Netlify already has newer standings. Use a newer local snapshot.");
   }
 
-  for (let start = 0; start < histories.length; start += 8) {
-    await Promise.all(histories.slice(start, start + 8).map(([id, games]) =>
-      store.setJSON(playerHistoryKey(id), games, { onlyIfNew: true })));
+  for (let start = 0; start < profiles.length; start += 8) {
+    await Promise.all(profiles.slice(start, start + 8).map(async ({ id, games, best }) => {
+      const key = playerHistoryKey(id);
+      const created = await store.setJSON(key, games, { onlyIfNew: true, ...(best && { metadata: { bestSeasons: best } }) });
+      if (created.modified || !best) return;
+      const prior = await store.getWithMetadata(key, { type: "json", consistency: "strong" });
+      if (prior?.etag && prior.metadata?.bestSeasons === undefined) {
+        await store.setJSON(key, prior.data, { onlyIfMatch: prior.etag, metadata: { ...prior.metadata, bestSeasons: best } });
+      }
+    }));
     if ((start + 8) % 400 === 0) console.log(`Processed ${start + 8} profiles.`);
   }
   if (!trackedOnly) {
-    await store.setJSON(recentKey, finishes, { onlyIfNew: true });
+    const storedFinishes = await store.getWithMetadata(recentKey, { type: "json", consistency: "strong" });
+    await store.setJSON(recentKey, { ...finishes, ...storedFinishes?.data },
+      storedFinishes ? { onlyIfMatch: storedFinishes.etag } : { onlyIfNew: true });
 
     const write = await store.set(snapshotKey,
       `const colonistSnapshot = ${JSON.stringify(snapshot)};\nconst colonistRatingHistory = ${JSON.stringify(ratings)};\n`, {
