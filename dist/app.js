@@ -434,13 +434,13 @@ function ratingChart(series, division, label, daily = false) {
   </section>`;
 }
 
-function snapshotRatingChart(player, mode, stats) {
-  const history = typeof colonistRatingHistory === "undefined" ? [] : colonistRatingHistory;
+function snapshotRatingChart(player, mode, stats, ranked) {
+  const history = ranked?.history ?? (typeof colonistRatingHistory === "undefined" ? [] : colonistRatingHistory);
   const series = history.flatMap(({ day, ratings }) => {
     const entry = ratings[mode].find(([id]) => id === player.id);
     return entry ? [{ playedAt: new Date(day), rating: entry[1] }] : [];
   });
-  if (!series.length && stats) series.push({ playedAt: new Date(colonistSnapshot.day), rating: stats.rating });
+  if (!series.length && stats) series.push({ playedAt: new Date(ranked?.snapshot.day ?? colonistSnapshot.day), rating: stats.rating });
   return ratingChart(series, stats?.division, "Daily snapshots", true);
 }
 
@@ -636,22 +636,26 @@ const loadedPublicHistories = new Map();
 const loadedBestSeasons = new Map();
 const pendingHistoryLoads = new Map();
 
-function loadHistoryScript(doc, src) {
+function loadSnapshotScript(doc, src, timeout = 0) {
   return new Promise((resolve, reject) => {
     const script = doc.createElement("script");
     script.src = src;
-    script.onload = resolve;
-    script.onerror = () => {
+    let timer;
+    const fail = () => {
+      clearTimeout(timer);
       script.remove();
-      reject(new Error("Match snapshot could not load."));
+      reject(new Error("Snapshot could not load."));
     };
+    script.onload = () => { clearTimeout(timer); resolve(); };
+    script.onerror = fail;
+    if (timeout) timer = setTimeout(fail, timeout);
     doc.head.append(script);
   });
 }
 
 async function readBundledHistory(fresh) {
   if (!localFile) {
-    await loadHistoryScript(document, "./match-history.js");
+    await loadSnapshotScript(document, "./match-history.js");
     return colonistMatchHistory;
   }
 
@@ -663,8 +667,8 @@ async function readBundledHistory(fresh) {
     const doc = frame.contentDocument;
     const suffix = fresh ? `?updated=${Date.now()}` : "";
     await Promise.all([
-      loadHistoryScript(doc, new URL("./match-history.js" + suffix, document.baseURI)),
-      loadHistoryScript(doc, new URL("./best-seasons.js" + suffix, document.baseURI)).catch(() => {})
+      loadSnapshotScript(doc, new URL("./match-history.js" + suffix, document.baseURI)),
+      loadSnapshotScript(doc, new URL("./best-seasons.js" + suffix, document.baseURI)).catch(() => {})
     ]);
     const reader = doc.createElement("script");
     reader.textContent = `
@@ -877,6 +881,32 @@ function publicMatchHistory(player, mode, params, visibleCount) {
 
 const profileUpdates = new Map();
 let profileUpdateTimer;
+let latestProfileRankings;
+
+async function loadFreshRankings() {
+  // The snapshot declares consts, so reload it in a separate document.
+  const frame = document.createElement("iframe");
+  frame.hidden = true;
+  document.body.append(frame);
+  try {
+    const doc = frame.contentDocument;
+    await loadSnapshotScript(doc, new URL(`./leaderboard-snapshot.js?fresh=1&updated=${Date.now()}`, document.baseURI), 8000);
+    const reader = doc.createElement("script");
+    reader.textContent = `
+      if (typeof colonistSnapshot !== "undefined" && typeof colonistRatingHistory !== "undefined") {
+        window.rankedSnapshot = { snapshot: colonistSnapshot, history: colonistRatingHistory };
+      }
+    `;
+    doc.head.append(reader);
+    const ranked = frame.contentWindow.rankedSnapshot;
+    if (!ranked || !modeKeys.every(mode => Array.isArray(ranked.snapshot.boards?.[mode]?.players))) {
+      throw new Error("Ranked snapshot is unreadable.");
+    }
+    return ranked;
+  } finally {
+    frame.remove();
+  }
+}
 
 function paintProfileUpdate() {
   clearTimeout(profileUpdateTimer);
@@ -892,9 +922,9 @@ function paintProfileUpdate() {
   const feed = view.querySelector(".public-match-feed, .public-match-loading");
   feed.toggleAttribute("data-refreshing", busy);
   const status = feed.querySelector(".match-refresh-state");
-  status.hidden = !busy && !state?.failed;
+  status.hidden = !busy && !state?.error;
   status.toggleAttribute("data-loading", busy);
-  const message = busy ? "Updating matches…" : state?.failed ? "Match history could not be updated." : "";
+  const message = busy ? "Updating matches and rating…" : state?.error ?? "";
   const label = status.querySelector(".match-refresh-message");
   if (label.textContent !== message) label.textContent = message;
   if (seconds) profileUpdateTimer = setTimeout(paintProfileUpdate, 1000);
@@ -909,40 +939,63 @@ function showProfileMatches(player, mode, params, repaintMatches = true) {
   }
 }
 
-async function updatePlayerHistory(player) {
+async function updatePlayerProfile(player) {
   const now = Date.now();
   const previous = profileUpdates.get(player.id);
   if (previous?.pending || previous?.readyAt > now ||
       view.querySelector('.public-match-loading[aria-busy="true"]')) return;
-  const state = { readyAt: now + 30_000, pending: true, failed: false };
+  const state = { readyAt: now + 30_000, pending: true };
   profileUpdates.set(player.id, state);
   paintProfileUpdate();
   const before = loadedPublicHistories.get(player.id);
   try {
-    await Promise.all([
+    const [matches, ranked] = await Promise.allSettled([
       loadPlayerHistory(player.id, true),
+      loadFreshRankings(),
       new Promise(resolve => setTimeout(resolve, 350))
     ]);
+    if (ranked.status === "fulfilled") latestProfileRankings = ranked.value;
+    if (matches.status === "rejected") {
+      state.error = ranked.status === "rejected" ? "Match history and rating could not be updated." : "Match history could not be updated.";
+    } else if (ranked.status === "rejected") {
+      state.error = "Rating could not be updated.";
+    }
     const changed = JSON.stringify(loadedPublicHistories.get(player.id)) !== JSON.stringify(before);
     const { route, id, params } = currentRoute();
     if (route === "player" && id === player.id) {
-      showProfileMatches(player, selectedMode(params, "mode", defaultProfileMode(id)), params, changed);
+      const mode = selectedMode(params, "mode", defaultProfileMode(id));
+      if (ranked.status === "fulfilled") {
+        const sidebar = view.querySelector(".profile-sidebar");
+        const focusId = sidebar.contains(document.activeElement) ? document.activeElement.id : "";
+        sidebar.innerHTML = rankedProfileContent(player, mode, params);
+        if (focusId) document.getElementById(focusId)?.focus({ preventScroll: true });
+      }
+      if (matches.status === "fulfilled") showProfileMatches(player, mode, params, changed);
     }
   } catch {
-    state.failed = true;
+    state.error = "Profile could not be updated.";
   } finally {
     state.pending = false;
     paintProfileUpdate();
   }
 }
 
-function snapshotPlayerProfile(player, params) {
-  const mode = selectedMode(params, "mode", defaultProfileMode(player.id));
-  const stats = snapshotProfileStats(player.id, mode);
-  const placement = trackedRankings[player.id]?.modes[mode]?.placement;
+function rankedProfileContent(player, mode, params) {
+  const snapshot = latestProfileRankings?.snapshot;
+  const stats = snapshotProfileStats(player.id, mode, snapshot);
+  const tracked = snapshot ? snapshot.tracked : trackedRankings;
+  const placement = tracked?.[player.id]?.modes[mode]?.placement;
+  const board = snapshot?.boards[mode] ?? liveBoards[mode];
   const emptyRank = placement
     ? `${placement.played} of ${placement.required} placement games played this season.`
-    : `This player is outside the captured top ${rank(liveBoards[mode].players.length)} for this mode.`;
+    : `This player is outside the captured top ${rank(board.players.length)} for this mode.`;
+  return `${profileSummary(stats, mode, next => profileLink(player.id, next, params.get("queue")),
+    emptyRank, loadedBestSeasons.get(player.id)?.[mode])}
+    ${snapshotRatingChart(player, mode, stats, latestProfileRankings)}`;
+}
+
+function snapshotPlayerProfile(player, params) {
+  const mode = selectedMode(params, "mode", defaultProfileMode(player.id));
   const historyLoaded = loadedPublicHistories.has(player.id);
   view.innerHTML = `
     <div class="profile-heading panel">
@@ -955,10 +1008,7 @@ function snapshotPlayerProfile(player, params) {
     </div>
     <div class="profile-grid">
       <aside class="profile-sidebar" aria-label="Player statistics">
-        ${profileSummary(stats, mode, next => profileLink(player.id, next, params.get("queue")),
-          emptyRank,
-          loadedBestSeasons.get(player.id)?.[mode])}
-        ${snapshotRatingChart(player, mode, stats)}
+        ${rankedProfileContent(player, mode, params)}
       </aside>
       <section class="public-match-loading" aria-label="Match history" aria-busy="true">
         <div class="panel empty"><p>Loading match history…</p></div>
@@ -966,7 +1016,7 @@ function snapshotPlayerProfile(player, params) {
       </section>
     </div>`;
   const loading = view.querySelector(".public-match-loading");
-  view.querySelector(".profile-update").addEventListener("click", () => updatePlayerHistory(player));
+  view.querySelector(".profile-update").addEventListener("click", () => updatePlayerProfile(player));
   if (historyLoaded) {
     showProfileMatches(player, mode, params);
   } else {

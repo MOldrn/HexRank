@@ -142,12 +142,22 @@ function snapshotLeague(board) {
 const leagues = Object.fromEntries(Object.keys(modes).map(key => [
   key, liveBoards ? snapshotLeague(liveBoards[key]) : sampleLeague(key)
 ]));
-function snapshotProfileStats(id, mode) {
-  const boardStats = leagues[mode].byPlayer.get(id);
-  const tracked = trackedRankings[id];
+function snapshotProfileStats(id, mode, snapshot) {
+  const board = snapshot?.boards[mode] ?? liveBoards[mode];
+  let boardStats = leagues[mode].byPlayer.get(id);
+  if (snapshot) {
+    const index = board.players.findIndex(player => player.name.toLowerCase() === id);
+    const player = board.players[index];
+    boardStats = player && {
+      ...player, ...winTotals(player),
+      countryRank: player.country && player.country !== "ZZ"
+        ? board.players.slice(0, index + 1).filter(row => row.country === player.country).length : null
+    };
+  }
+  const tracked = (snapshot ? snapshot.tracked : trackedRankings)?.[id];
   const stats = tracked?.modes[mode];
   if (!Number.isFinite(stats?.rating) ||
-      (boardStats && Date.parse(liveBoards[mode].collectedAt) > Date.parse(tracked.collectedAt))) return boardStats;
+      (boardStats && Date.parse(board.collectedAt) > Date.parse(tracked.collectedAt))) return boardStats;
   return { ...stats, ...winTotals(stats) };
 }
 const regions = new Intl.DisplayNames(["en"], { type: "region" });

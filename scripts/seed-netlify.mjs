@@ -5,6 +5,19 @@ import { runInNewContext } from "node:vm";
 import { playerHistoryKey, recentKey, snapshotKey, storeName, validBestSeasons, validPlayerId } from "../netlify/hexrank-store.mjs";
 import { recentFinishes } from "./recent-finishes.mjs";
 
+async function publishStandings(store, snapshot, ratings, observedAt) {
+  const contents = `const colonistSnapshot = ${JSON.stringify(snapshot)};\nconst colonistRatingHistory = ${JSON.stringify(ratings)};\n`;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const existing = await store.getMetadata(snapshotKey, { consistency: "strong" });
+    if (existing?.metadata?.observedAt >= observedAt) return false;
+    const write = await store.set(snapshotKey, contents, {
+      metadata: { observedAt }, ...(existing ? { onlyIfMatch: existing.etag } : { onlyIfNew: true })
+    });
+    if (write.modified) return true;
+  }
+  throw new Error("Profiles were uploaded, but the live leaderboard kept changing before the snapshot could be saved.");
+}
+
 const [sourcePath, ...options] = process.argv.slice(2);
 const upload = options.includes("--upload");
 const trackedOnly = options.includes("--tracked-only");
@@ -59,16 +72,15 @@ const profiles = [...ids].filter(validPlayerId).flatMap(id => {
 console.log(`4P: ${boards[0].players.length} players. 1v1: ${boards[1].players.length} players. Histories: ${histories.length} profiles.`);
 console.log(`Best Seasons checked: ${profiles.filter(profile => profile.best).length} profiles. Tracked ranked cards: ${Object.keys(snapshot.tracked ?? {}).length}.`);
 if (upload) {
-  const siteID = process.env.NETLIFY_SITE_ID;
-  const token = process.env.NETLIFY_AUTH_TOKEN;
+  const siteID = process.env.NETLIFY_SITE_ID?.trim();
+  const token = process.env.NETLIFY_AUTH_TOKEN?.trim();
   if (!siteID || !token) throw new Error("Set NETLIFY_SITE_ID and NETLIFY_AUTH_TOKEN in your local shell before uploading.");
+  if (!/^[A-Za-z0-9._~+/-]+=*$/.test(token)) {
+    throw new Error("Invalid Netlify token format. Copy only the token value from Netlify and paste it once.");
+  }
 
   const store = getStore(storeName, { siteID, token });
   const observedAt = Math.min(...boards.map(board => Date.parse(board.collectedAt)));
-  const existing = trackedOnly ? null : await store.getMetadata(snapshotKey, { consistency: "strong" });
-  if (existing?.metadata?.observedAt > observedAt) {
-    throw new Error("Netlify already has newer standings. Use a newer local snapshot.");
-  }
 
   for (let start = 0; start < profiles.length; start += 8) {
     await Promise.all(profiles.slice(start, start + 8).map(async ({ id, games, best }) => {
@@ -87,11 +99,9 @@ if (upload) {
     await store.setJSON(recentKey, { ...finishes, ...storedFinishes?.data },
       storedFinishes ? { onlyIfMatch: storedFinishes.etag } : { onlyIfNew: true });
 
-    const write = await store.set(snapshotKey,
-      `const colonistSnapshot = ${JSON.stringify(snapshot)};\nconst colonistRatingHistory = ${JSON.stringify(ratings)};\n`, {
-        metadata: { observedAt }, ...(existing ? { onlyIfMatch: existing.etag } : { onlyIfNew: true })
-      });
-    if (!write.modified) throw new Error("The Netlify snapshot changed during the upload. Check the latest version before retrying.");
+    if (!(await publishStandings(store, snapshot, ratings, observedAt))) {
+      console.log("Kept the live leaderboard snapshot because it is already as recent as the local snapshot.");
+    }
   }
   console.log("Published the ranked data to Netlify Blobs.");
 } else {

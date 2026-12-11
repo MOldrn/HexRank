@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 const root = new URL("../", import.meta.url);
 const stateFile = new URL("data/.local-collector-state.json", root);
 const selectionFile = new URL("data/.local-collector-players.json", root);
-const refreshInterval = 22.5 * 60_000;
+const refreshInterval = 10 * 60_000;
 const failedRefreshDelay = 5 * 60_000;
 const recheckMissingAfter = 60 * 60_000;
 const batchSize = 12;

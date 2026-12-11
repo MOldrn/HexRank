@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   refresh:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -29,9 +29,9 @@ jobs:
           node-version: "22"
           cache: npm
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - run: google-chrome --version
       - run: node scripts/refresh-netlify.mjs
         env:
           HEXRANK_COLLECTOR_KEY: ${{ secrets.HEXRANK_COLLECTOR_KEY }}
           HEXRANK_SITE_URL: https://hexrank.netlify.app
-          HEXRANK_BROWSER_CHANNEL: chromium
+          HEXRANK_BROWSER_CHANNEL: chrome
