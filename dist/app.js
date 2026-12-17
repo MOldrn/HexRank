@@ -17,6 +17,9 @@ const pathModes = new Map(Object.entries(modePaths).map(([mode, path]) => [path,
 const finishes = ["", "1st", "2nd", "3rd", "4th"];
 const rankFormat = new Intl.NumberFormat("en");
 const rank = value => rankFormat.format(value);
+// Public leaderboard totals verified on 17 Dec 2026.
+const rankedPopulation = { classic4p: 39_156, classic1v1: 45_168 };
+const topPercentFormat = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
 const signed = value => value > 0 ? `+${value}` : `${value}`;
 const snapshotDate = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Zagreb" });
 const snapshotDay = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Zagreb" });
@@ -64,12 +67,15 @@ function profileLink(id, mode = defaultProfileMode(id), queue) {
   return appUrl(path + modePath + filterPath);
 }
 
-function leaderboardLink(mode, page, country) {
+function leaderboardLink(mode, page, country, player) {
   const modePath = modePaths[mode] && mode !== defaultMode ? `/${modePaths[mode]}` : "";
   const countryPath = /^[A-Z]{2}$/i.test(country ?? "") ? `/country/${country.toLowerCase()}` : "";
   const pagePath = page > 1 ? `/page/${page}` : "";
-  return appUrl("/leaderboard" + modePath + countryPath + pagePath);
+  const query = player ? `?${new URLSearchParams({ player })}` : "";
+  return appUrl("/leaderboard" + modePath + countryPath + pagePath + query);
 }
+
+const leaderboardPageForIndex = index => Math.floor(index / leaderboardPageSize) + 1;
 
 function searchLink(query) {
   return appUrl("/search?" + new URLSearchParams({ q: query }));
@@ -108,7 +114,7 @@ function currentRoute() {
       const { route, id, params } = state;
       const url = route === "search" || (route === "leaderboard" && params.has("q")) ? searchLink(params.get("q") ?? "")
         : route === "player" ? profileLink(id, selectedMode(params, "mode", defaultProfileMode(id)), params.get("queue"))
-        : route === "leaderboard" ? leaderboardLink(selectedMode(params, "mode", defaultMode), currentPage(params.get("page"), Infinity), params.get("country"))
+        : route === "leaderboard" ? leaderboardLink(selectedMode(params, "mode", defaultMode), currentPage(params.get("page"), Infinity), params.get("country"), params.get("player"))
         : route === "match" ? `/match/${encodeURIComponent(id)}${params.size ? `?${params}` : ""}`
         : "/";
       history.replaceState(null, "", url);
@@ -131,9 +137,9 @@ function division(player) {
   return `<span class="division ${player.division?.toLowerCase() ?? ""}">${rankEmblem(player)} ${player.division ?? "—"}</span>`;
 }
 
-function rankEmblem(stats) {
+function rankEmblem(stats, label = "") {
   const tier = stats.division?.toLowerCase();
-  return rankArtwork.has(tier) ? `<img class="rank-emblem" src="./ranks/${tier}.svg" alt="" width="72" height="72">` : "";
+  return rankArtwork.has(tier) ? `<img class="rank-emblem" src="./ranks/${tier}.svg" alt="${label}"${label ? ` title="${label}"` : ""} width="72" height="72">` : "";
 }
 
 function finish(result, mode) {
@@ -167,13 +173,25 @@ function currentPage(requested, total) {
 
 function pagination(page, totalPages, url) {
   if (totalPages < 2) return "";
-  const pages = Array.from({ length: totalPages }, (_, index) => {
-    const number = index + 1;
+  const first = Math.max(1, page - 2);
+  const last = Math.min(totalPages, page + 2);
+  const pages = Array.from({ length: last - first + 1 }, (_, index) => {
+    const number = first + index;
     return number === page
       ? `<span aria-current="page" aria-label="Page ${number}">${number}</span>`
       : `<a href="${href(url(number))}" aria-label="Page ${number}">${number}</a>`;
   }).join("");
-  return `<nav class="pagination" aria-label="Leaderboard pages">${pages}</nav>`;
+  const arrow = (number, label, symbol, jump = false) => {
+    const className = jump ? "pagination-arrow pagination-jump" : "pagination-arrow";
+    return number < 1 || number > totalPages || number === page
+      ? `<span class="${className} pagination-disabled" aria-hidden="true">${symbol}</span>`
+      : `<a class="${className}" href="${href(url(number))}" aria-label="${label}">${symbol}</a>`;
+  };
+  return `<nav class="pagination" aria-label="Leaderboard pages">
+    ${arrow(1, "First page", "«", true)}${arrow(page - 1, "Previous page", "‹")}
+    ${pages}
+    ${arrow(page + 1, "Next page", "›")}${arrow(totalPages, "Last page", "»", true)}
+  </nav>`;
 }
 
 function tableFooter(start, length, total, page, totalPages, url) {
@@ -239,11 +257,11 @@ function leaderboardFinishes(player, mode) {
   return `<div class="finishes"${liveBoards ? ` data-recent-player="${encodeURIComponent(player.id)}"` : ""}>${results}</div>`;
 }
 
-function leaderboardPodium(players, mode) {
+function leaderboardPodium(players, mode, targetId) {
   if (!players.length) return "";
   return `<ol class="leaderboard-podium" aria-label="Top three players">${players.map((player, index) => {
     const place = index + 1;
-    return `<li class="podium-place podium-place-${place}">
+    return `<li class="podium-place podium-place-${place}${player.id === targetId ? " leaderboard-player-target" : ""}">
       <span class="podium-position">${finishes[place]}</span>
       ${playerLink(player, mode)}
       ${division(player)}
@@ -262,8 +280,10 @@ function leaderboard(params) {
   const country = leaderboardCountries.find(([code]) => code === params.get("country")?.toUpperCase())?.[0] ?? "";
   const rankings = leagues[mode].rankings;
   const results = country ? rankings.filter(player => player.country === country) : rankings;
+  const targetId = params.get("player");
+  const targetIndex = targetId ? results.findIndex(player => player.id === targetId) : -1;
   const totalPages = Math.ceil(results.length / leaderboardPageSize);
-  const page = currentPage(params.get("page"), totalPages);
+  const page = targetIndex >= 0 ? leaderboardPageForIndex(targetIndex) : currentPage(params.get("page"), totalPages);
   const start = (page - 1) * leaderboardPageSize;
   const rows = results.slice(start, start + leaderboardPageSize);
   const podium = page === 1 ? rows.slice(0, 3) : [];
@@ -289,7 +309,7 @@ function leaderboard(params) {
           ${controls("mode", "Leaderboard mode", modeOptions, mode, value => leaderboardLink(value, 1, country))}
         </div>
       </div>
-      ${leaderboardPodium(podium, mode)}
+      ${leaderboardPodium(podium, mode, targetId)}
       ${tableRows.length ? `<div class="panel">
         <div class="table-scroll">
           <table class="leaderboard">
@@ -301,7 +321,7 @@ function leaderboard(params) {
             <tbody>${tableRows.map((player, index) => {
               const position = country ? start + podium.length + index + 1 : player.rank;
               return `
-              <tr>
+              <tr${player.id === targetId ? ' class="leaderboard-player-target"' : ""}>
                 <td class="position">#${position}</td>
                 <td>${playerLink(player, mode)}</td>
                 <td>${division(player)}</td>
@@ -317,6 +337,7 @@ function leaderboard(params) {
       </div>` : rows.length ? "" : '<div class="panel empty"><p>No players from this country in the current standings for this mode.</p></div>'}
     </section>`;
   if (liveBoards && rows.length) showLeaderboardFinishes(view.firstElementChild, mode);
+  return view.querySelector(".leaderboard-player-target .player-link");
 }
 
 function searchResults(params) {
@@ -789,29 +810,37 @@ function matchDuration(duration) {
 
 function matchSnapshotRatings(game, mode, lineup) {
   if (!mode) return null;
-  const summarize = (date, ratings, sameDay = false) => {
+  const summarize = ratings => {
     const available = ratings.filter(Number.isFinite);
     if (!available.length) return null;
     return {
-      date, ratings, sameDay,
+      ratings,
       average: Math.round(available.reduce((total, rating) => total + rating, 0) / available.length)
     };
   };
   const capturedAt = new Date(liveBoards[mode].collectedAt);
   if (capturedAt <= game.playedAt) {
-    const latest = summarize(snapshotDay.format(capturedAt), lineup.map(({ id }) => leagues[mode].byPlayer.get(id)?.rating));
+    const latest = summarize(lineup.map(({ id }) => leagues[mode].byPlayer.get(id)?.rating));
     if (latest) return latest;
   }
 
   const history = typeof colonistRatingHistory === "undefined" ? [] : colonistRatingHistory;
   const matchDate = snapshotDay.format(game.playedAt);
-  const readSnapshot = (entry, sameDay) => {
+  const readSnapshot = entry => {
     if (!entry) return null;
-    return summarize(entry.day, lineup.map(({ id }) =>
-      entry.ratings[mode]?.find(([playerId]) => playerId === id)?.[1]), sameDay);
+    return summarize(lineup.map(({ id }) =>
+      entry.ratings[mode]?.find(([playerId]) => playerId === id)?.[1]));
   };
-  return readSnapshot(history.findLast(entry => entry.day < matchDate), false)
-    ?? readSnapshot(history.findLast(entry => entry.day === matchDate), true);
+  return readSnapshot(history.findLast(entry => entry.day < matchDate))
+    ?? readSnapshot(history.findLast(entry => entry.day === matchDate));
+}
+
+function averageEloSummary(mode, average) {
+  const division = leagues[mode].rankings.find(
+    player => player.rating <= average && player.division
+  )?.division;
+  const emblem = division ? rankEmblem({ division }, `Estimated ${division} tier`) : "";
+  return `<span class="match-average-elo">Average Elo ${emblem}<strong>${rank(average)}</strong></span>`;
 }
 
 function publicMatchCard(game, player) {
@@ -845,8 +874,7 @@ function publicMatchCard(game, player) {
     <div id="${detailsId}" class="match-expanded table-scroll" hidden>
       ${duration || mode ? `<div class="match-detail-meta">
         ${duration ? `<span class="match-detail-duration">Duration <strong>${duration}</strong></span>` : ""}
-        ${snapshot ? `${snapshot.sameDay ? "" : `<span>Elo snapshot <time datetime="${snapshot.date}">${formatDate(new Date(snapshot.date))}</time></span>`}
-          <span>Average Elo <strong>${rank(snapshot.average)}</strong></span>`
+        ${snapshot ? averageEloSummary(mode, snapshot.average)
           : mode ? "<span>Elo unavailable for this match</span>" : ""}
       </div>` : ""}
       ${standingsTable(lineup, entrant => {
@@ -965,9 +993,11 @@ async function updatePlayerProfile(player) {
     if (route === "player" && id === player.id) {
       const mode = selectedMode(params, "mode", defaultProfileMode(id));
       if (ranked.status === "fulfilled") {
+        const stats = snapshotProfileStats(id, mode, latestProfileRankings.snapshot);
         const sidebar = view.querySelector(".profile-sidebar");
         const focusId = sidebar.contains(document.activeElement) ? document.activeElement.id : "";
-        sidebar.innerHTML = rankedProfileContent(player, mode, params);
+        sidebar.innerHTML = rankedProfileContent(player, mode, params, stats);
+        view.querySelector(".profile-ladder").innerHTML = profileLadderRank(id, stats, mode);
         if (focusId) document.getElementById(focusId)?.focus({ preventScroll: true });
       }
       if (matches.status === "fulfilled") showProfileMatches(player, mode, params, changed);
@@ -980,9 +1010,24 @@ async function updatePlayerProfile(player) {
   }
 }
 
-function rankedProfileContent(player, mode, params) {
+function profileLadderRank(id, stats, mode) {
+  const position = stats?.rank;
+  if (!Number.isInteger(position) || position < 1) return "";
+  const total = rankedPopulation[mode];
+  const share = 100 * position / total;
+  const top = share < 0.01 ? "&lt;0.01" : topPercentFormat.format(share);
+  const index = leagues[mode].rankings.findIndex(player => player.id === id);
+  const number = `#${rank(position)}`;
+  const rankLabel = index < 0 ? `<strong>${number}</strong>`
+    : `<a href="${href(leaderboardLink(mode, leaderboardPageForIndex(index), "", id))}" aria-label="View ladder rank ${number} on the ${modes[mode].shortLabel} leaderboard"><strong>${number}</strong></a>`;
+  return `<p>${modes[mode].shortLabel} <span class="profile-ladder-divider" aria-hidden="true">|</span>
+    Ladder rank ${rankLabel}${
+    position <= total ? ` <span title="Based on ${rank(total)} ranked players counted on 17 Dec 2026">(top ${top}%)</span>` : ""
+  }</p>`;
+}
+
+function rankedProfileContent(player, mode, params, stats) {
   const snapshot = latestProfileRankings?.snapshot;
-  const stats = snapshotProfileStats(player.id, mode, snapshot);
   const tracked = snapshot ? snapshot.tracked : trackedRankings;
   const placement = tracked?.[player.id]?.modes[mode]?.placement;
   const board = snapshot?.boards[mode] ?? liveBoards[mode];
@@ -996,11 +1041,13 @@ function rankedProfileContent(player, mode, params) {
 
 function snapshotPlayerProfile(player, params) {
   const mode = selectedMode(params, "mode", defaultProfileMode(player.id));
+  const stats = snapshotProfileStats(player.id, mode, latestProfileRankings?.snapshot);
   const historyLoaded = loadedPublicHistories.has(player.id);
   view.innerHTML = `
     <div class="profile-heading panel">
       <div class="profile-identity">${avatar(player)}<div>
         <div class="player-name"><h1 id="view-heading" tabindex="-1">${escapeText(player.name)}</h1>${countryFlag(player)}</div>
+        <div class="profile-ladder">${profileLadderRank(player.id, stats, mode)}</div>
         <div class="profile-update-row">
           <button type="button" class="profile-update">Update</button>
         </div>
@@ -1008,7 +1055,7 @@ function snapshotPlayerProfile(player, params) {
     </div>
     <div class="profile-grid">
       <aside class="profile-sidebar" aria-label="Player statistics">
-        ${rankedProfileContent(player, mode, params)}
+        ${rankedProfileContent(player, mode, params, stats)}
       </aside>
       <section class="public-match-loading" aria-label="Match history" aria-busy="true">
         <div class="panel empty"><p>Loading match history…</p></div>
@@ -1074,15 +1121,13 @@ function missingResult(label) {
 
 function standingsTable(results, renderPlayer, renderResult, snapshot) {
   const ratings = snapshot?.ratings;
-  const ratingNote = snapshot?.sameDay
-    ? ` title="Ratings from ${formatDate(new Date(snapshot.date))}, possibly recorded after the match."` : "";
   return `<table class="history">
     <caption class="sr-only">Match standings</caption>
-    <thead><tr><th scope="col">Result</th><th scope="col">Player</th><th scope="col" class="numeric">Points</th>${ratings ? `<th scope="col" class="numeric"${ratingNote}>Elo</th>` : ""}</tr></thead>
+    <thead><tr><th scope="col">Result</th><th scope="col">Player</th><th scope="col" class="numeric">Points</th>${ratings ? `<th scope="col" class="numeric">Elo</th>` : ""}</tr></thead>
     <tbody>${results.map((result, index) => `<tr><td>${renderResult(result)}</td>
       <td>${renderPlayer(result)}</td>
       <td class="numeric">${result.points ?? missingResult("Points")}</td>
-      ${ratings ? `<td class="numeric">${Number.isFinite(ratings[index]) ? rank(ratings[index]) : missingResult("Snapshot Elo")}</td>` : ""}</tr>`).join("")}</tbody>
+      ${ratings ? `<td class="numeric">${Number.isFinite(ratings[index]) ? rank(ratings[index]) : missingResult("Elo")}</td>` : ""}</tr>`).join("")}</tbody>
   </table>`;
 }
 
@@ -1118,13 +1163,19 @@ function render(moveFocus = false) {
   setCurrentPage("nav-board", route === "leaderboard" && !searching);
 
   if (!searching) search.value = "";
+  let leaderboardTarget;
   if (home) view.replaceChildren();
   else if (searching) searchResults(params);
-  else if (route === "leaderboard") leaderboard(params);
+  else if (route === "leaderboard") leaderboardTarget = leaderboard(params);
   else if (route === "player" && playersById.has(id)) playerProfile(playersById.get(id), params);
   else if (route === "match" && matches.has(id)) matchDetails(matches.get(id), params);
   else view.innerHTML = `<div class="panel empty"><h1 id="view-heading" tabindex="-1">Page not found</h1><p>That player or match may be outside the demo dataset.</p><a class="page-link" href="${appUrl("/")}">Search players</a></div>`;
 
+  if (leaderboardTarget) {
+    leaderboardTarget.focus({ preventScroll: true });
+    leaderboardTarget.scrollIntoView({ block: "center", inline: "nearest" });
+    return;
+  }
   const heading = document.getElementById(home ? "headline" : "view-heading");
   if (!moveFocus) return;
   const replacement = previousControl && document.getElementById(previousControl);

@@ -2,12 +2,13 @@ import { getStore } from "@netlify/blobs";
 import { verify } from "node:crypto";
 import { collectorMessage } from "../collector-auth.mjs";
 import { playerHistoryKey, recentKey, snapshotKey, storeName, validBestSeasons, validPlayerId } from "../hexrank-store.mjs";
+import { supportedBoardSizes } from "../../scripts/leaderboard-limits.mjs";
 
 export const config = { path: "/api/ranked-collector" };
 
 const stateKey = "collector/state.json";
 const modeSeats = { classic4p: 4, classic1v1: 2 };
-const supportedBoardSizes = new Set([1250, 2000]);
+const maxStandingsBytes = 4_000_000;
 const headers = { "Cache-Control": "no-store" };
 
 function isAuthorized(request, body) {
@@ -23,11 +24,10 @@ function isAuthorized(request, body) {
 function validStandings(snapshot, ratings) {
   return /^\d{4}-\d{2}-\d{2}$/.test(snapshot?.day ?? "") &&
     Array.isArray(snapshot.flags) && snapshot.flags.every(flag => /^[A-Z]{2}$/.test(flag)) &&
-    supportedBoardSizes.has(snapshot.boards?.classic4p?.players?.length) &&
+    supportedBoardSizes(snapshot.boards) &&
     Object.keys(modeSeats).every(mode => {
       const board = snapshot.boards?.[mode];
       return Number.isFinite(Date.parse(board?.collectedAt)) && Array.isArray(board?.players) &&
-        board.players.length === snapshot.boards.classic4p.players.length &&
         board.players.every((player, index) => player?.rank === index + 1 &&
           typeof player.name === "string" && Number.isSafeInteger(player.rating) &&
           Number.isSafeInteger(player.games) && Number.isFinite(player.winRate) &&
@@ -88,9 +88,10 @@ async function saveHistories(store, { profiles }) {
 
 export default async function collector(request) {
   if (request.method !== "GET" && request.method !== "PUT") return new Response(null, { status: 405, headers });
-  if (Number(request.headers.get("Content-Length")) > 3_000_000) return new Response(null, { status: 413, headers });
+  if (Number(request.headers.get("Content-Length")) > maxStandingsBytes) return new Response(null, { status: 413, headers });
   const body = request.method === "PUT" ? await request.text() : "";
-  if (body.length > 3_000_000) return new Response(null, { status: 413, headers });
+  const bytes = Buffer.byteLength(body);
+  if (bytes > maxStandingsBytes) return new Response(null, { status: 413, headers });
   if (!isAuthorized(request, body)) return new Response(null, { status: 401, headers });
   const store = getStore(storeName);
   if (request.method === "GET") {
@@ -98,6 +99,7 @@ export default async function collector(request) {
   }
   let payload;
   try { payload = JSON.parse(body); } catch { return new Response(null, { status: 400, headers }); }
+  if (payload?.kind !== "standings" && bytes > 3_000_000) return new Response(null, { status: 413, headers });
   if (payload?.kind === "standings" && await saveStandings(store, payload)) return new Response(null, { status: 204, headers });
   if (payload?.kind === "matches" && await saveHistories(store, payload)) return new Response(null, { status: 204, headers });
   if (payload?.kind === "state" && (payload.cursor === "" || validPlayerId(payload.cursor)) &&

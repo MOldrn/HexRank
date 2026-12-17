@@ -1,7 +1,8 @@
 const snapshotKey = "leaderboard-snapshot.js";
 const recentFinishesKey = "recent-finishes.json";
 const modes = ["classic4p", "classic1v1"];
-const supportedBoardSizes = new Set([1250, 2000]);
+const supportedBoardPairs = new Map([[1250, 1250], [2000, 2000], [3000, 2000]]);
+const maxSnapshotBytes = 4_000_000;
 const validDay = day => typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day);
 const isRating = value => Number.isSafeInteger(value) && value >= 0;
 const validPlayer = id => typeof id === "string" && id.length > 0 && id.length <= 128 && id === id.toLowerCase();
@@ -64,13 +65,13 @@ async function writePlayerHistories(request, bucket) {
 function validUpdate({ snapshot, history }) {
   return validDay(snapshot?.day) && Array.isArray(snapshot.flags) &&
     snapshot.flags.every(code => typeof code === "string" && /^[A-Z]{2}$/.test(code)) &&
-    supportedBoardSizes.has(snapshot.boards?.classic4p?.players?.length) &&
+    Array.isArray(snapshot.boards?.classic1v1?.players) &&
+    supportedBoardPairs.get(snapshot.boards?.classic4p?.players?.length) === snapshot.boards.classic1v1.players.length &&
     modes.every(mode => {
       const board = snapshot.boards?.[mode];
       const expectedSource = mode === "classic4p" ? "Classic4P" : "Classic1v1/";
       return board?.source === `https://colonist.io/leaderboards/${expectedSource}` &&
         Number.isFinite(Date.parse(board.collectedAt)) && Array.isArray(board.players) &&
-        board.players.length === snapshot.boards.classic4p.players.length &&
         board.players.every((player, index) => player?.rank === index + 1 &&
           typeof player.name === "string" && player.name.length > 0 && isRating(player.rating) &&
           isRating(player.games) && Number.isFinite(player.winRate) && player.winRate >= 0 && player.winRate <= 100 &&
@@ -80,7 +81,8 @@ function validUpdate({ snapshot, history }) {
     }) && Array.isArray(history) && history.length > 0 && history.length <= 30 &&
     history.at(-1)?.day === snapshot.day && history.every((entry, index) =>
       validDay(entry?.day) && (!index || history[index - 1].day < entry.day) &&
-      modes.every(mode => Array.isArray(entry.ratings?.[mode]) && entry.ratings[mode].length <= 2020 &&
+      modes.every(mode => Array.isArray(entry.ratings?.[mode]) &&
+        entry.ratings[mode].length <= Math.max(2000, snapshot.boards[mode].players.length) + 20 &&
         entry.ratings[mode].every(pair => Array.isArray(pair) && typeof pair[0] === "string" && isRating(pair[1]))
       ));
 }
@@ -90,13 +92,13 @@ async function writeSnapshot(request, bucket) {
   if (!request.headers.get("content-type")?.startsWith("application/json")) {
     return new Response("JSON required", { status: 415 });
   }
-  if (Number(request.headers.get("content-length")) > 3_000_000) {
+  if (Number(request.headers.get("content-length")) > maxSnapshotBytes) {
     return new Response("Snapshot too large", { status: 413 });
   }
   let data;
   try {
     const body = await request.text();
-    if (body.length > 3_000_000) return new Response("Snapshot too large", { status: 413 });
+    if (new TextEncoder().encode(body).byteLength > maxSnapshotBytes) return new Response("Snapshot too large", { status: 413 });
     data = JSON.parse(body);
   } catch {
     return new Response("Invalid JSON", { status: 400 });

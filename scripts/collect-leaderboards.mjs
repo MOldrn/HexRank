@@ -2,13 +2,13 @@ import { access, mkdir, readFile, readdir, rename, writeFile } from "node:fs/pro
 import { runInNewContext } from "node:vm";
 import { chromium } from "playwright";
 import { readTrackedRankings } from "./colonist-profile.mjs";
+import { leaderboardLimits } from "./leaderboard-limits.mjs";
 
 const outputDirectory = new URL("../data/", import.meta.url);
 const sources = {
   classic4p: "https://colonist.io/leaderboards/Classic4P",
   classic1v1: "https://colonist.io/leaderboards/Classic1v1/"
 };
-const limit = 2000;
 const minimum = 50;
 const trackedOnly = process.argv.includes("--tracked-only");
 const hourly = process.argv.includes("--hourly");
@@ -87,6 +87,7 @@ async function collectRows(page, limit) {
 }
 
 async function capture(mode, source, page) {
+  const limit = leaderboardLimits[mode];
   requireSourceAvailable();
   if (!hourly) {
     try {
@@ -154,7 +155,7 @@ function parseRow({ rank, fields }, index) {
 }
 
 function validateRows(mode, rows) {
-  if (rows.length < minimum || rows.length > limit) throw new Error(`${mode}: unexpected capture size`);
+  if (rows.length < minimum || rows.length > leaderboardLimits[mode]) throw new Error(`${mode}: unexpected capture size`);
   const players = rows.map(parseRow);
   if (new Set(players.map(player => player.name.toLowerCase())).size !== players.length) {
     throw new DuplicatePlayerError(`${mode}: duplicate player names`);

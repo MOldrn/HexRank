@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
+import { leaderboardLimits } from "./leaderboard-limits.mjs";
 
 const root = new URL("../", import.meta.url);
 const stateFile = new URL("data/.local-collector-state.json", root);
@@ -77,10 +78,13 @@ const stored = await load(stateFile, JSON.parse, {});
 const lastAttempt = new Map(Object.entries(stored.lastAttempt ?? {}));
 const initialBoards = await load("dist/leaderboard-snapshot.js",
   contents => runInNewContext(contents + "\n;colonistSnapshot.boards", {}, { timeout: 5000 }), {});
-const captured = Object.values(initialBoards);
-const lastCompleteLeaderboard = captured.length === 2 && captured.every(board => board.players.length === 2000)
-  ? Math.min(...captured.map(board => Date.parse(board.collectedAt))) : 0;
-let nextLeaderboard = Math.max(stored.nextLeaderboard ?? 0, lastCompleteLeaderboard + refreshInterval);
+const captured = Object.entries(leaderboardLimits).map(([mode, limit]) => {
+  const board = initialBoards[mode];
+  return board?.players.length === limit ? Date.parse(board.collectedAt) : 0;
+});
+const lastCompleteLeaderboard = Math.min(...captured);
+let nextLeaderboard = lastCompleteLeaderboard
+  ? Math.max(stored.nextLeaderboard ?? 0, lastCompleteLeaderboard + refreshInterval) : 0;
 let nextProfiles = maintenance ? stored.nextProfiles ?? 0 : 0;
 const saveState = async () => {
   const temporary = new URL(stateFile.href + `.${process.pid}.tmp`);
