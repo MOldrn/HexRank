@@ -2,13 +2,12 @@ import { getStore } from "@netlify/blobs";
 import { verify } from "node:crypto";
 import { collectorMessage } from "../collector-auth.mjs";
 import { playerHistoryKey, recentKey, snapshotKey, storeName, validBestSeasons, validPlayerId } from "../hexrank-store.mjs";
-import { supportedBoardSizes } from "../../scripts/leaderboard-limits.mjs";
+import { maxStandingsBytes, supportedBoardSizes } from "../../scripts/leaderboard-limits.mjs";
 
 export const config = { path: "/api/ranked-collector" };
 
 const stateKey = "collector/state.json";
 const modeSeats = { classic4p: 4, classic1v1: 2 };
-const maxStandingsBytes = 4_000_000;
 const headers = { "Cache-Control": "no-store" };
 
 function isAuthorized(request, body) {

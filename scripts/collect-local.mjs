@@ -35,7 +35,7 @@ async function readProfileState() {
     contents => runInNewContext(contents + "\n;colonistSnapshot", {}, { timeout: 5000 }));
   const tracked = await load("dist/tracked-players.js", contents => runInNewContext(contents + "\n;trackedPlayerNames"), []);
   const histories = await load("dist/match-history.js",
-    contents => runInNewContext(contents + "\n;colonistMatchHistory", {}, { timeout: 5000 }), { players: {} });
+    contents => runInNewContext(contents + "\n;colonistMatchHistory", {}, { timeout: 30_000 }), { players: {} });
   const best = await load("dist/best-seasons.js",
     contents => runInNewContext(contents + "\n;localBestSeasons", {}, { timeout: 5000 }), {});
   histories.bestSeasons = { ...histories.bestSeasons, ...best };

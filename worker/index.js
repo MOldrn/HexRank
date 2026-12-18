@@ -1,8 +1,8 @@
 const snapshotKey = "leaderboard-snapshot.js";
 const recentFinishesKey = "recent-finishes.json";
 const modes = ["classic4p", "classic1v1"];
-const supportedBoardPairs = new Map([[1250, 1250], [2000, 2000], [3000, 2000]]);
-const maxSnapshotBytes = 4_000_000;
+const supportedBoardPairs = new Map([[1250, 1250], [2000, 2000], [3000, 2000], [4000, 2000]]);
+const maxSnapshotBytes = 5_000_000;
 const validDay = day => typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day);
 const isRating = value => Number.isSafeInteger(value) && value >= 0;
 const validPlayer = id => typeof id === "string" && id.length > 0 && id.length <= 128 && id === id.toLowerCase();

@@ -33,7 +33,7 @@ const { snapshot, ratings } = runInNewContext(
   snapshotScript + "\n;({ snapshot: colonistSnapshot, ratings: colonistRatingHistory })", {}, { timeout: 5000 }
 );
 const historyScript = await readFile(resolve(sourcePath, "match-history.js"), "utf8");
-const { players, bestSeasons: bundledBest } = runInNewContext(historyScript + "\n;colonistMatchHistory", {}, { timeout: 5000 });
+const { players, bestSeasons: bundledBest } = runInNewContext(historyScript + "\n;colonistMatchHistory", {}, { timeout: 30_000 });
 let detachedBest;
 try {
   detachedBest = runInNewContext((await readFile(resolve(sourcePath, "best-seasons.js"), "utf8")) +
